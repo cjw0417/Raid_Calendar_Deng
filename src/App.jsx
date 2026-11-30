@@ -158,6 +158,8 @@ function App() {
   const [currentTime, setCurrentTime] = useState(() => new Date())
   // 페이지를 켜 둔 채 수요일 00시가 지나면 새 주로 넘어가도록 현재 시각에서 주 시작을 다시 계산한다.
   const weekStartTime = getWeekStart(currentTime).getTime()
+  // 지금 오픈 전인 레이드 이름 ("|"로 이음). 시각이 바뀔 때마다가 아니라 오픈하는 순간에만 바뀌어 계산을 다시 하게 한다.
+  const preOpenRaidKey = raidOptions.filter((raid) => getPreOpenRaid(raid.label, currentTime)).map((raid) => raid.label).join('|')
   const weekDates = useMemo(() => getWeekDates(weekStartTime), [weekStartTime])
   const todayStartTime = new Date(currentTime).setHours(0, 0, 0, 0)
   // 지난 요일로 접는 기준. 새벽에는 전날을 아직 지나지 않은 것으로 본다.
@@ -250,8 +252,9 @@ function App() {
   const [clearAllConfirmOpen, setClearAllConfirmOpen] = useState(false)
   // 오픈 예정 레이드를 눌렀을 때 가운데 띄우는 안내 (누른 레이드)
   const [upcomingRaidNotice, setUpcomingRaidNotice] = useState(null)
-  // 오픈 전 레이드(루드라 챌린지)를 고를 때 띄우는 '그럼에도 신청하시겠습니까?' 확인 팝업
-  const [preOpenConfirmRaid, setPreOpenConfirmRaid] = useState(null)
+  // 오픈 전 레이드(루드라 챌린지)를 고르거나 바로 신청할 때 띄우는 '그럼에도 신청하시겠습니까?' 확인 팝업
+  // { raid, onConfirm }: '신청하기'를 누르면 onConfirm을 부른다.
+  const [preOpenConfirm, setPreOpenConfirm] = useState(null)
   // 요일별 신청 현황에서 내가 신청한 시간대만 보기 (이 브라우저에 기억)
   const [showOnlyMine, setShowOnlyMine] = useState(() => {
     try {
@@ -787,12 +790,13 @@ function App() {
   const preOpenRaid = getPreOpenRaid(selectedRaidLabel, currentTime)
   const isFormPreOpen = Boolean(preOpenRaid)
 
-  // 폼 시간표에서 이 칸을 새로 고를 수 없는 시간인지.
+  // 그 레이드로 이 칸에 새로 신청할 수 없는 시간인지.
   // 오픈 전 레이드는 이번 주에 이미 지난 수~일 칸만 받는다. 이번 주에는 지난 시간이라 알림 · 준비 확인이 돌지 않고,
   // 오픈 시각에 DB 예약 작업이 새 주 신청으로 옮기면 그 주의 같은 요일 · 시간이 된다.
-  const isFormSlotClosed = (day, time) => (
-    preOpenRaid ? PRE_OPEN_BLOCKED_DAYS.includes(day) || !isPastSlot(day, time) : isPastSlot(day, time)
+  const isSlotClosedFor = (raidName, day, time) => (
+    getPreOpenRaid(raidName, currentTime) ? PRE_OPEN_BLOCKED_DAYS.includes(day) || !isPastSlot(day, time) : isPastSlot(day, time)
   )
+  const isFormSlotClosed = (day, time) => isSlotClosedFor(selectedRaidLabel, day, time)
   const preOpenSlotMessage = preOpenRaid
     ? `${preOpenRaid.label}는 ${preOpenRaid.openLabel} 오픈 전이라 수~일 시간만 미리 신청할 수 있어요. 월 · 화는 오픈한 뒤에 골라 주세요.`
     : ''
@@ -1109,10 +1113,13 @@ function App() {
     return [...map.values()].sort(compareRaidTarget)
   }, [allScheduleEntries])
 
+  // 오픈 전 레이드의 미리 신청은 다음 주 시간이라 이번 주 요일별 현황에서는 뺀다. (파티 표의 그 레이드 탭에서 다음 주 날짜로 보인다)
   const dayRaidSummary = useMemo(() => {
+    const preOpenNames = preOpenRaidKey ? preOpenRaidKey.split('|') : []
+
     return weekdayNames.map((day) => {
       const dayMembers = allScheduleEntries.filter(
-        (entry) => entry.attendance === '참' && entry.days.includes(day),
+        (entry) => entry.attendance === '참' && entry.days.includes(day) && !preOpenNames.includes(entry.raidName),
       )
 
       const raidGroups = new Map()
@@ -1175,7 +1182,19 @@ function App() {
         })),
       }
     })
-  }, [allScheduleEntries])
+  }, [allScheduleEntries, preOpenRaidKey])
+
+  // 오픈 전 레이드마다 미리 신청한 사람 수와 첫 신청 조합. 요일별 현황에서 파티 표로 가는 바로가기에 쓴다.
+  const preOpenSignups = useMemo(() => {
+    const preOpenNames = preOpenRaidKey ? preOpenRaidKey.split('|') : []
+
+    return preOpenNames
+      .map((raidName) => {
+        const entries = allScheduleEntries.filter((entry) => entry.attendance === '참' && entry.raidName === raidName)
+        return { raidName, count: new Set(entries.map((entry) => entry.nickname)).size, firstEntry: entries[0] }
+      })
+      .filter((item) => item.count > 0)
+  }, [allScheduleEntries, preOpenRaidKey])
 
   const raidRunByKey = useMemo(
     () => new Map(
@@ -1775,8 +1794,8 @@ function App() {
   const closeTopPopup = () => {
     if (upcomingRaidNotice) {
       setUpcomingRaidNotice(null)
-    } else if (preOpenConfirmRaid) {
-      setPreOpenConfirmRaid(null)
+    } else if (preOpenConfirm) {
+      setPreOpenConfirm(null)
     } else if (guideOpen) {
       closeGuide()
     } else if (memberDetail) {
@@ -1814,7 +1833,7 @@ function App() {
 
   // 모바일 뒤로 가기: 팝업이 열려 있으면 닫고, 아니면 이전 탭으로 돌아간다. 처음 탭에서 누르면 그때 앱을 벗어난다.
   const openPopupCount = [
-    upcomingRaidNotice, preOpenConfirmRaid, guideOpen, memberDetail, pendingRunStatus, clearAllConfirmOpen, restoreConfirmOpen, altManagerOpen, passwordChangeOpen, mobileMenuOpen,
+    upcomingRaidNotice, preOpenConfirm, guideOpen, memberDetail, pendingRunStatus, clearAllConfirmOpen, restoreConfirmOpen, altManagerOpen, passwordChangeOpen, mobileMenuOpen,
   ].filter(Boolean).length
 
   useEffect(() => {
@@ -2878,8 +2897,9 @@ function App() {
   // '나도 참여'를 보여 줄 시간대인지. 지났거나 내 캐릭터가 이미 그 레이드를 그 시간에 신청했으면 보여 주지 않는다.
   // 같은 시간에 다른 레이드를 신청한 것은 괜찮다.
   // 횟수를 다 쓴 레이드(에라쿠스 주 5회)는 바로 신청 버튼을 숨긴다.
+  // 오픈 전 레이드는 폼과 같이 수~일(다음 주 시간)만 바로 신청할 수 있다.
   const canJoinSlot = ({ day, time, raidName, difficulty, mode }) => (
-    !isPastSlot(day, time)
+    !isSlotClosedFor(raidName, day, time)
     && !myAllTakenSlots.has(`${getScheduleKey({ raidName, difficulty, mode })}|${day}|${time}`)
     && getEntriesLeft(raidName, currentNickname) !== 0
   )
@@ -3891,7 +3911,16 @@ function App() {
   const isPartyTimeUsed = (day, time) => (
     (memberByRaidDateTime.get(`${day}-${time}`)?.[partyTabKey] ?? []).length > 0 || myScheduleSet.has(`${day}-${time}`)
   )
-  const mobilePartyTimes = isMobile ? getDayTimeSlots(weekDates[mobileCalendarDayIndex]) : []
+  // 파티 표에서 고른 레이드가 오픈 전이면 미리 신청을 다음 주(오픈하는 주) 날짜로 보여 준다.
+  const partyPreOpenRaid = getPreOpenRaid(activeTabMeta.raid, currentTime)
+  const partyDates = partyPreOpenRaid
+    ? weekDates.map((date) => {
+      const next = new Date(date)
+      next.setDate(next.getDate() + 7)
+      return next
+    })
+    : weekDates
+  const mobilePartyTimes = isMobile ? getDayTimeSlots(partyDates[mobileCalendarDayIndex]) : []
   const vacantPartyTimes = mobilePartyTimes.some((time) => isPartyTimeUsed(mobilePartyDay, time))
     ? mobilePartyTimes.filter((time) => !isPartyTimeUsed(mobilePartyDay, time))
     : []
@@ -3948,9 +3977,10 @@ function App() {
   )
 
   // 모바일 요일 탭. 신청 · 현황 · 파티 화면이 같은 요일을 함께 쓴다. getMark가 숫자면 개수, true면 점을 보여 준다.
-  const renderMobileDayTabs = (section, getMark) => (
+  // dates: 탭에 보일 날짜 (기본은 이번 주. 오픈 전 레이드의 파티 표는 다음 주)
+  const renderMobileDayTabs = (section, getMark, dates = weekDates) => (
     <div className="mobile-day-tabs" data-section={section} role="tablist" aria-label="요일 선택">
-      {weekDates.map((date, dayIndex) => {
+      {dates.map((date, dayIndex) => {
         const day = weekdayNames[dayIndex]
         const mark = getMark(day)
         const isToday = date.getTime() === todayStartTime
@@ -4373,7 +4403,17 @@ function App() {
         aria-label={extraClass === 'is-compact'
           ? `${slot.day}요일 ${formatTimeLabel(slot.time)} ${slot.raidName} ${slot.difficulty} ${slot.mode} ${peopleCount >= getRaidSlotCapacity(slot.raidName) ? '대기 신청' : '나도 참여'}`
           : undefined}
-        onClick={() => joinSlot(slot)}
+        onClick={() => {
+          // 오픈 전 레이드는 폼에서 고를 때처럼 한 번 확인한 뒤에 신청한다.
+          const preOpen = getPreOpenRaid(slot.raidName, currentTime)
+
+          if (preOpen) {
+            setPreOpenConfirm({ raid: preOpen, onConfirm: () => joinSlot(slot) })
+            return
+          }
+
+          joinSlot(slot)
+        }}
       >
         {/* 2파티까지 차야 대기다. */}
         {extraClass === 'is-compact' ? (peopleCount >= getRaidSlotCapacity(slot.raidName) ? '+ 대기' : '+ 참여')
@@ -4821,24 +4861,24 @@ function App() {
         </div>
       )}
 
-      {preOpenConfirmRaid && (
-        <div className="save-confirm-backdrop" onClick={() => setPreOpenConfirmRaid(null)}>
+      {preOpenConfirm && (
+        <div className="save-confirm-backdrop" onClick={() => setPreOpenConfirm(null)}>
           <div
             className="save-confirm-modal upcoming-raid-modal pre-open-confirm-modal"
             role="alertdialog"
-            aria-label={`${preOpenConfirmRaid.label} 미리 신청 확인`}
+            aria-label={`${preOpenConfirm.raid.label} 미리 신청 확인`}
             onClick={(event) => event.stopPropagation()}
           >
             <h3>
-              {preOpenConfirmRaid.label}
-              <small>{preOpenConfirmRaid.tag}</small>
+              {preOpenConfirm.raid.label}
+              <small>{preOpenConfirm.raid.tag}</small>
             </h3>
-            <p>{getPreOpenConfirmMessage(preOpenConfirmRaid)}</p>
-            {preOpenConfirmRaid.minPowerK > 0 && (
-              <small className="pre-open-requirement">입장 조건: {formatRaidMinPower(preOpenConfirmRaid.label)}</small>
+            <p>{getPreOpenConfirmMessage(preOpenConfirm.raid)}</p>
+            {preOpenConfirm.raid.minPowerK > 0 && (
+              <small className="pre-open-requirement">입장 조건: {formatRaidMinPower(preOpenConfirm.raid.label)}</small>
             )}
             <div className="save-confirm-actions">
-              <button type="button" className="secondary-button" onClick={() => setPreOpenConfirmRaid(null)}>
+              <button type="button" className="secondary-button" onClick={() => setPreOpenConfirm(null)}>
                 취소
               </button>
               <button
@@ -4846,8 +4886,8 @@ function App() {
                 className="primary-button"
                 autoFocus
                 onClick={() => {
-                  selectFormRaid(preOpenConfirmRaid)
-                  setPreOpenConfirmRaid(null)
+                  setPreOpenConfirm(null)
+                  preOpenConfirm.onConfirm()
                 }}
               >
                 신청하기
@@ -5330,7 +5370,7 @@ function App() {
                       onClick={() => {
                         // 오픈 전 레이드는 한 번 확인한 뒤에 고른다. (이미 골라 둔 상태면 다시 묻지 않는다)
                         if (isPreOpen && selectedRaidLabel !== raid.label) {
-                          setPreOpenConfirmRaid(raid)
+                          setPreOpenConfirm({ raid, onConfirm: () => selectFormRaid(raid) })
                           return
                         }
 
@@ -5860,6 +5900,27 @@ function App() {
                 </button>
               )}
             </div>
+            {/* 오픈 전 레이드의 미리 신청은 이번 주 현황에 없으니, 다음 주 날짜로 보이는 파티 표로 바로 가게 한다. */}
+            {preOpenSignups.map(({ raidName, count, firstEntry }) => (
+              <button
+                key={raidName}
+                type="button"
+                className="pre-open-shortcut"
+                onClick={() => {
+                  showScheduleInCalendar(firstEntry)
+                  if (isMobile) {
+                    selectMobileSection('calendar')
+                  } else {
+                    setTimeout(() => {
+                      document.querySelector('.calendar-grid')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+                    }, 0)
+                  }
+                }}
+              >
+                <span>{raidName} 미리 신청 <strong>{count}명</strong></span>
+                <small>{getPreOpenRaid(raidName, currentTime)?.openLabel} 오픈 · 다음 주 파티 보기 ›</small>
+              </button>
+            ))}
             {renderMobileDayTabs('day', (day) => dayRaidSummary.find((item) => item.day === day)?.raidGroups.length > 0)}
             <div className="day-raid-summary-grid" data-mobile-day={isMobile ? mobileCalendarDayIndex : undefined}>
               {visibleDayRaidSummary.map(({ day, raidGroups }, dayIndex) => {
@@ -6495,11 +6556,17 @@ function App() {
           {renderMobileDayTabs('calendar', (day) => {
             const tabKey = `${activeTabMeta.raid} ${activeTabMeta.difficulty} ${activeModeTab}`
             return timeSlots.some((time) => (memberByRaidDateTime.get(`${day}-${time}`)?.[tabKey] ?? []).length > 0)
-          })}
+          }, partyDates)}
+
+          {partyPreOpenRaid && (
+            <p className="field-hint pre-open-party-hint" data-section="calendar" data-pc="calendar">
+              {partyPreOpenRaid.label}는 {partyPreOpenRaid.openLabel} 오픈 전이라 다음 주({partyDates[0].getMonth() + 1}/{partyDates[0].getDate()} ~ {partyDates[6].getMonth() + 1}/{partyDates[6].getDate()}) 미리 신청 현황을 보여 줘요. 월 · 화는 오픈한 뒤에 신청할 수 있어요.
+            </p>
+          )}
 
           <div className="calendar-grid" data-section="calendar" data-pc="calendar" data-mobile-day={mobileCalendarDayIndex}>
             <div className="calendar-corner">시간</div>
-            {weekDates.map((date, dayIndex) => {
+            {partyDates.map((date, dayIndex) => {
               const label = date.toLocaleDateString('ko-KR', { weekday: 'short' })
               const isToday = date.getTime() === todayStartTime
               const isHoliday = holidaySet.has(formatIsoDate(date))
@@ -6533,14 +6600,14 @@ function App() {
               const emptyRowClass = isEmptyRow ? ' is-empty-row' : ''
 
               // 모바일은 하루씩 보므로, 그 요일에 없는 시간 줄은 시간 칸까지 통째로 숨긴다. (off-day-N 클래스로 표시)
-              const offDayClasses = weekDates
+              const offDayClasses = partyDates
                 .map((date, dayIndex) => (getDayTimeSlots(date).includes(time) ? '' : ` off-day-${dayIndex}`))
                 .join('')
 
               return (
                 <Fragment key={time}>
                   <div className={`time-label${offDayClasses}${emptyRowClass}`}>{formatTimeLabel(time)}</div>
-                  {weekDates.map((date, dayIndex) => {
+                  {partyDates.map((date, dayIndex) => {
                     const currentDaySlots = getDayTimeSlots(date)
                     const isVisibleTime = currentDaySlots.includes(time)
                     const dayLabel = date.toLocaleDateString('ko-KR', { weekday: 'short' })
@@ -6549,8 +6616,8 @@ function App() {
                     const people = raidPeople[tabKey] ?? []
                     const isMySlot = myScheduleSet.has(`${dayLabel}-${time}`)
                     const slotKey = `${dayLabel}-${time}`
-                    // 이미 지난 시간은 흐리게, 추천 시간을 눌러 온 칸은 잠깐 강조한다.
-                    const slotStateClass = `${isVisibleTime && isPastSlot(dayLabel, time) ? ' is-past' : ''}${highlightedSlotKey === slotKey ? ' is-highlighted' : ''}`
+                    // 이미 지난 시간(오픈 전 레이드는 아직 신청할 수 없는 월 · 화)은 흐리게, 추천 시간을 눌러 온 칸은 잠깐 강조한다.
+                    const slotStateClass = `${isVisibleTime && isSlotClosedFor(activeTabMeta.raid, dayLabel, time) ? ' is-past' : ''}${highlightedSlotKey === slotKey ? ' is-highlighted' : ''}`
 
                     if (!isVisibleTime) {
                       return <div key={`${date.toISOString()}-${time}-empty`} className={`slot-cell empty muted-slot${emptyRowClass}`} data-day-index={dayIndex} />
@@ -6586,8 +6653,8 @@ function App() {
                     const arrangement = getSlotArrangement(cellSlot)
                     const layoutKey = getSlotLayoutKey({ ...cellSlot, weekStart: weekStartKey })
                     const layoutRecord = slotLayoutByKey.get(layoutKey)
-                    // 배치 바꾸기: 그 시간 리딩 가능자만.
-                    const arrangerNickname = getSlotArranger(people)
+                    // 배치 바꾸기: 그 시간 리딩 가능자만. 오픈 전 미리 신청은 배치가 주마다 따로라 오픈한 뒤에 바꾼다.
+                    const arrangerNickname = partyPreOpenRaid ? '' : getSlotArranger(people)
                     const isArranging = Boolean(arrangerNickname) && arrangingSlot?.key === layoutKey
 
                     return (

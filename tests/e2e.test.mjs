@@ -1371,7 +1371,12 @@ for (const device of ['pc', 'mobile']) {
 // ---------- 오픈 전 미리 신청 (루드라 챌린지, 12/2 오픈 · 전투력 1.2M 이상) ----------
 {
   // 2026-11-30(월) 20:30: 오픈 전 주. 수~일은 이번 주에 이미 지난 시간이라 오픈하는 주의 시간으로 받는다.
-  const { page, context } = await open(LOCAL, { now: '2026-11-30T20:30:00+09:00' })
+  // 다른 사람이 토 21:00에 미리 신청해 둔 상태로 시작한다.
+  const otherRudra = sched('먼저신청', 0, { 토: ['21:00'] }, {
+    raidName: '루드라 챌린지', difficulty: '일반', power: '1300M', updatedAt: '2026-11-30T10:00:00+09:00',
+    slotSignedAt: { '토|21:00': '2026-11-30T10:00:00+09:00' },
+  })
+  const { page, context } = await open(LOCAL, { now: '2026-11-30T20:30:00+09:00', schedules: [otherRudra] })
   await login(page)
   const rudraChip = page.locator('[aria-label="레이드"] button', { hasText: '루드라 챌린지' })
   check('미리 신청: 버튼에 오픈 날짜', (await rudraChip.innerText()).includes('12/2 오픈'))
@@ -1408,16 +1413,43 @@ for (const device of ['pc', 'mobile']) {
   await page.locator('#schedule-day-field').screenshot({ path: join(out, 'pc-preopen-form.png') })
   await page.locator('.member-actions .primary-button').click()
   check('미리 신청: 전투력이 모자라면 저장 막음', (await toastText(page)).includes('전투력 1.2M 이상만 신청할 수 있어요'))
-  check('미리 신청: 막히면 저장 안 됨', await page.evaluate(() => JSON.parse(localStorage.getItem('raid-calendar-raid-schedules-v1')).filter((e) => e.raidName === '루드라 챌린지').length), 0)
+  check('미리 신청: 막히면 저장 안 됨', await page.evaluate((nick) => JSON.parse(localStorage.getItem('raid-calendar-raid-schedules-v1')).filter((e) => e.raidName === '루드라 챌린지' && e.nickname === nick).length, NICK), 0)
   await page.locator('.character-summary button').click()
   await page.fill('#power', '1250')
   await page.locator('#power').blur()
   check('미리 신청: 전투력을 올리면 경고 사라짐', (await page.locator('.raid-requirement').getAttribute('class')).includes('is-warn'), false)
   await page.locator('.member-actions .primary-button').click()
   await page.waitForFunction(() => [...document.querySelectorAll('.toast')].some((el) => el.innerText.includes('저장했어요')))
-  const savedRudra = await page.evaluate(() => JSON.parse(localStorage.getItem('raid-calendar-raid-schedules-v1')).filter((e) => e.raidName === '루드라 챌린지'))
+  const savedRudra = await page.evaluate((nick) => JSON.parse(localStorage.getItem('raid-calendar-raid-schedules-v1')).filter((e) => e.raidName === '루드라 챌린지' && e.nickname === nick), NICK)
   check('미리 신청: 수요일 20시로 저장', savedRudra.map((e) => [e.difficulty, e.mode, e.dayTimeSelection['수'], e.power]), [['일반', '트라이', ['20:00'], '1250M']])
   check('미리 신청: 저장된 신청이 이번 주 일정에 다음 레이드로 뜨지 않음', (await page.locator('.summary-strip').innerText()).includes('루드라'), false)
+
+  // 요일별 현황: 이번 주 칸에는 없고, 다음 주 파티 표로 가는 바로가기만 있다.
+  await pcTab(page, '이번 주')
+  check('미리 신청: 요일별 현황 지난 요일에 루드라 없음', await page.locator('.day-raid-summary-grid').innerText().then((text) => text.includes('루드라')), false)
+  check('미리 신청: 요일별 현황에 바로가기', (await page.locator('.pre-open-shortcut').innerText()).replace(/\s+/g, ' '), '루드라 챌린지 미리 신청 2명 12/2 오픈 · 다음 주 파티 보기 ›')
+  await page.locator('[aria-label="레이드"] button', { hasText: '무스펠' }).click()
+  await page.locator('.raid-tab', { hasText: '무스펠 보통' }).click()
+  await page.locator('.pre-open-shortcut').click()
+
+  // 파티 표: 루드라 탭은 다음 주(12/2 ~ 12/8) 날짜, 수~일은 바로 신청, 월 · 화는 막음
+  check('미리 신청: 바로가기를 누르면 루드라 탭', (await page.locator('.raid-tab.active').innerText()).startsWith('루드라 챌린지'))
+  check('미리 신청: 파티 표는 다음 주 날짜', [
+    await page.locator('.calendar-grid .day-header strong').allInnerTexts(),
+    await page.locator('.calendar-grid .day-header.is-today').count(),
+    (await page.locator('.pre-open-party-hint').innerText()).includes('다음 주(12/2 ~ 12/8)'),
+  ], [['2일', '3일', '4일', '5일', '6일', '7일', '8일'], 0, true])
+  const satSlot = page.locator('[id="calendar-slot-토-21:00"]')
+  check('미리 신청: 지난 토요일 칸도 흐리지 않고 바로 신청 버튼', [(await satSlot.getAttribute('class')).includes('is-past'), await satSlot.locator('.join-slot-button').count()], [false, 1])
+  check('미리 신청: 월요일 칸은 막음', (await page.locator('[id="calendar-slot-월-21:00"]').getAttribute('class')).includes('is-past'))
+  check('미리 신청: 미리 신청 칸은 배치 버튼 없음', await page.locator('[id="calendar-slot-토-21:00"] .slot-arrange-button').count(), 0)
+  await page.locator('.calendar-grid').screenshot({ path: join(out, 'pc-preopen-party.png') })
+  await satSlot.locator('.join-slot-button').click()
+  check('미리 신청: 바로 신청도 확인 팝업', await page.locator('.pre-open-confirm-modal p').innerText(), '루드라 챌린지는 12/2일 부터 시작됩니다.\n그럼에도 신청하시겠습니까?')
+  await page.locator('.pre-open-confirm-modal button', { hasText: '신청하기' }).click()
+  await page.waitForFunction(() => [...document.querySelectorAll('.toast-message')].some((t) => t.innerText.includes('신청했어요')))
+  check('미리 신청: 바로 신청하면 토 21:00 추가', await page.evaluate((nick) => JSON.parse(localStorage.getItem('raid-calendar-raid-schedules-v1'))
+    .find((e) => e.nickname === nick && e.raidName === '루드라 챌린지').dayTimeSelection['토'], NICK), ['21:00'])
   await context.close()
 }
 

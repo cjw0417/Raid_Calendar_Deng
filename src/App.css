@@ -3209,6 +3209,47 @@ input::placeholder {
   color: #ffd27a;
 }
 
+/* 파티 표: 오픈 전 레이드는 다음 주 날짜로 보여 준다는 안내 */
+.field-hint.pre-open-party-hint {
+  margin: 0 0 10px;
+  padding: 8px 12px;
+  border: 1px dashed rgba(255, 210, 122, 0.45);
+  border-radius: 10px;
+  color: #ffd27a;
+}
+
+/* 요일별 현황: 오픈 전 레이드 미리 신청 바로가기 */
+.pre-open-shortcut {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 12px;
+  width: 100%;
+  margin: 0 0 12px;
+  padding: 10px 14px;
+  border: 1px dashed rgba(255, 122, 156, 0.6);
+  border-radius: 12px;
+  background: rgba(255, 122, 156, 0.08);
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pre-open-shortcut:hover {
+  background: rgba(255, 122, 156, 0.16);
+}
+
+.pre-open-shortcut strong {
+  color: #ff9db5;
+}
+
+.pre-open-shortcut small {
+  color: #ffd27a;
+  font-weight: 600;
+}
+
 .upcoming-date {
   font-size: 0.68rem;
   font-weight: 600;
