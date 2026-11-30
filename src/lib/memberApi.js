@@ -44,6 +44,9 @@ const resultMessages = {
   not_participant: '이 시간대에 신청한 사람만 표시할 수 있어요.',
   notify_limit: '이 시간대는 준비 확인 알림을 이미 두 번 보냈어요.',
   bad_request: '요청 내용이 올바르지 않아요.',
+  confirm_not_open: '참여 확정은 레이드 전날 00시부터 할 수 있어요.',
+  confirm_closed: '참여 확정은 시작 4시간 전에 마감됐어요. 못 가게 됐으면 일정 변경을 눌러 주세요.',
+  already_started: '이미 시작한 시간이에요.',
   linked_alt: '본캐에 연결된 부캐 닉네임이에요. 본캐로 로그인한 뒤 캐릭터를 바꿔 주세요.',
   time_conflict: '같은 레이드를 같은 시간에 신청한 다른 캐릭터가 있어요.',
   alt_invalid: '부캐 닉네임을 확인해 주세요. 본캐와 같은 닉네임은 연결할 수 없어요.',
@@ -336,6 +339,23 @@ export function setRaidRally(nickname, password, run, action, members = null) {
     p_action: action,
     ...(members ? { p_members: members } : {}),
     ...partyParam(run),
+  })
+}
+
+// 참여 확정 · 확정 취소 · 일정 변경 (supabase_slot_status.sql)
+// action: 'confirm' | 'unconfirm' | 'change'
+// 반환값: { statuses: [그 시간대 상태], schedule: 바뀐 신청 | null, deleted } 또는 { error }
+export function setSlotStatus(nickname, password, slot, action) {
+  return callRpc('member_set_slot_status', {
+    p_nickname: nickname,
+    p_password: password,
+    p_week_start: slot.weekStart,
+    p_day: slot.day,
+    p_time: slot.time,
+    p_raid_name: slot.raidName,
+    p_difficulty: slot.difficulty,
+    p_mode: slot.mode,
+    p_action: action,
   })
 }
 

@@ -6249,3 +6249,195 @@ input::placeholder {
     overflow-wrap: anywhere;
   }
 }
+
+/* ---------- 참여 확정 · 일정 변경 ---------- */
+/* 이름: 확정은 초록 ✓, 미확정은 점선 테두리로 흐리게 */
+.time-member-pill.is-unconfirmed,
+.day-raid-member.is-unconfirmed {
+  border-style: dashed;
+  opacity: 0.72;
+}
+
+.time-member-pill.is-confirmed,
+.day-raid-member.is-confirmed {
+  border-color: rgba(94, 224, 170, 0.55);
+}
+
+.confirm-mark {
+  position: absolute;
+  top: -6px;
+  left: -5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #3fbf8a;
+  color: #0f1f18;
+  font-size: 0.55rem;
+  font-weight: 900;
+  line-height: 1;
+}
+
+.confirm-tag {
+  flex: 0 0 auto;
+  padding: 1px 5px;
+  border-radius: 999px;
+  font-size: 0.56rem;
+  font-weight: 800;
+}
+
+.confirm-tag.is-done {
+  background: rgba(94, 224, 170, 0.2);
+  color: #9ff0cd;
+}
+
+.confirm-tag.is-pending {
+  background: rgba(255, 210, 122, 0.14);
+  color: #ffd27a;
+}
+
+/* 시간대 머리의 확정 인원 */
+.slot-confirm-count {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 6px;
+  border-radius: 999px;
+  border: 1px dashed rgba(255, 210, 122, 0.5);
+  color: #ffd27a;
+  font-size: 0.6rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.slot-confirm-count.is-all {
+  border-style: solid;
+  border-color: rgba(94, 224, 170, 0.45);
+  color: #9ff0cd;
+}
+
+/* 내 시간대의 참여 확정 · 일정 변경 줄 */
+.slot-confirm-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  padding: 6px 8px;
+  border-radius: 10px;
+  border: 1px dashed var(--line);
+  background: rgba(0, 0, 0, 0.12);
+}
+
+.slot-confirm-bar.is-pending {
+  border-color: rgba(255, 210, 122, 0.55);
+  background: rgba(255, 210, 122, 0.08);
+}
+
+.slot-confirm-bar.is-confirmed {
+  border-color: rgba(94, 224, 170, 0.45);
+}
+
+.slot-confirm-state {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 0.7rem;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+
+.slot-confirm-bar.is-pending .slot-confirm-state {
+  color: #ffd27a;
+}
+
+.slot-confirm-bar.is-confirmed .slot-confirm-state {
+  color: #9ff0cd;
+}
+
+/* 일정 변경한 사람 줄 (좁은 칸에서는 이름표 아래로 이름이 내려간다) */
+.slot-changed {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 6px;
+  margin-top: 6px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-muted);
+  font-size: 0.66rem;
+  line-height: 1.4;
+  word-break: keep-all;
+}
+
+.slot-changed-label {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(152, 159, 231, 0.18);
+  color: #c9ccff;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.slot-confirm-bar button,
+.confirm-needed-actions button {
+  white-space: nowrap;
+}
+
+/* 이번 주 현황 위: 참여 확정이 필요한 내 시간대 */
+.confirm-needed {
+  display: grid;
+  gap: 8px;
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 210, 122, 0.45);
+  background: rgba(255, 210, 122, 0.07);
+}
+
+.confirm-needed-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+}
+
+.confirm-needed-head small {
+  color: var(--text-muted);
+  font-size: 0.72rem;
+}
+
+.confirm-needed-count {
+  color: #ffd27a;
+}
+
+.confirm-needed-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line-faint);
+}
+
+.confirm-needed-slot {
+  min-width: 0;
+  font-size: 0.8rem;
+}
+
+.confirm-needed-slot small {
+  color: var(--text-muted);
+}
+
+.confirm-needed-actions {
+  display: inline-flex;
+  gap: 6px;
+}
+
+.confirm-needed-actions button {
+  min-height: 0;
+  padding: 6px 12px;
+  font-size: 0.76rem;
+}

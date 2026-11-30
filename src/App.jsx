@@ -19,6 +19,7 @@ import {
   setRaidRunStatus,
   setRaidClearCount,
   saveSlotLayout,
+  setSlotStatus,
   unlinkMemberAlt,
 } from './lib/memberApi'
 import {
@@ -59,6 +60,14 @@ import {
   upsertSlotLayout,
   loadLocalSlotLayouts,
   saveLocalSlotLayouts,
+  normalizeSlotStatus,
+  getSlotStatusKey,
+  replaceSlotStatuses,
+  setSlotStatusEntry,
+  loadLocalSlotStatuses,
+  saveLocalSlotStatuses,
+  getConfirmWindow,
+  getConfirmPhase,
   isSinglePartyRaid,
   RAID_ONGOING_MS,
   RALLY_OPEN_BEFORE_MS,
@@ -289,6 +298,8 @@ function App() {
   const [isAdjustingEntries, setIsAdjustingEntries] = useState(false)
   // 시간대별 직접 배치 (리딩 가능자가 끌어서 옮긴 공대 · A/B · 대기)
   const [slotLayouts, setSlotLayouts] = useState(() => (supabase ? [] : loadLocalSlotLayouts()))
+  // 참여 확정 · 일정 변경 상태 (이번 주)
+  const [slotStatuses, setSlotStatuses] = useState(() => (supabase ? [] : loadLocalSlotStatuses()))
   // 배치를 바꾸는 중인 칸 { key: 직접 배치 키, picked: 고른 닉네임 }. 모바일은 끌기 대신 눌러서 고르고 옮긴다.
   const [arrangingSlot, setArrangingSlot] = useState(null)
   const [savingLayoutKey, setSavingLayoutKey] = useState('')
@@ -535,6 +546,64 @@ function App() {
     return () => {
       isMounted = false
       supabase.removeChannel(layoutChannel)
+    }
+  }, [weekStartKey, raidRunsReloadTick])
+
+  useEffect(() => {
+    if (!supabase) {
+      saveLocalSlotStatuses(slotStatuses)
+    }
+  }, [slotStatuses])
+
+  // 이번 주 참여 확정 · 일정 변경을 불러오고, 다른 사람이 바꾸면 바로 반영한다.
+  // SQL(supabase_slot_status.sql)을 아직 실행하지 않아 표가 없으면 아무 상태도 없는 것으로 보인다.
+  useEffect(() => {
+    if (!supabase) {
+      return undefined
+    }
+
+    let isMounted = true
+
+    supabase
+      .from('raid_slot_status')
+      .select('*')
+      .eq('week_start', weekStartKey)
+      .then(({ data, error }) => {
+        if (isMounted && !error && Array.isArray(data)) {
+          setSlotStatuses(data.map((entry) => normalizeSlotStatus(entry)).filter(Boolean))
+        }
+      })
+
+    const statusChannel = supabase
+      .channel('raid-slot-status-live')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'raid_slot_status' },
+        (payload) => {
+          if (payload.eventType === 'DELETE') {
+            const removed = payload.old
+
+            // 지운 행은 기본 키(주 · 시간대 · 닉네임)만 온다.
+            if (removed?.nickname) {
+              const key = getSlotStatusKey(normalizeSlotStatus({ ...removed, status: 'confirmed' }))
+              setSlotStatuses((prev) => prev.filter((entry) => getSlotStatusKey(entry) !== key))
+            }
+
+            return
+          }
+
+          const next = normalizeSlotStatus(payload.new)
+
+          if (next?.weekStart === weekStartKey) {
+            setSlotStatuses((prev) => [...prev.filter((entry) => getSlotStatusKey(entry) !== getSlotStatusKey(next)), next])
+          }
+        },
+      )
+      .subscribe()
+
+    return () => {
+      isMounted = false
+      supabase.removeChannel(statusChannel)
     }
   }, [weekStartKey, raidRunsReloadTick])
 
@@ -1252,6 +1321,39 @@ function App() {
     () => new Map(slotLayouts.filter((entry) => entry.weekStart === weekStartKey).map((entry) => [getSlotLayoutKey(entry), entry])),
     [slotLayouts, weekStartKey],
   )
+
+  // 이번 주 참여 확정 · 일정 변경 ("시간대 키|닉네임" → 'confirmed' | 'changed')
+  const slotStatusByKey = useMemo(
+    () => new Map(slotStatuses.filter((entry) => entry.weekStart === weekStartKey).map((entry) => [getSlotStatusKey(entry), entry.status])),
+    [slotStatuses, weekStartKey],
+  )
+
+  // 그 시간대의 참여 확정 단계: 'before' | 'open' | 'closed' | 'started'.
+  // 지난주 시간대와 오픈 전 레이드(루드라 미리 신청, 다음 주 시간)는 확정을 받지 않아 null이다.
+  const getSlotConfirmPhase = (slot) => {
+    if ((slot.weekStart && slot.weekStart !== weekStartKey) || getPreOpenRaid(slot.raidName, currentTime)) {
+      return null
+    }
+
+    return getConfirmPhase(getConfirmWindow(weekDates, slot.day, slot.time), currentTime.getTime())
+  }
+
+  // 확정 표시(✓ · 미확정)를 보여 줄 단계인지. 전날이 되기 전에는 모두 미확정이라 표시하지 않는다.
+  const isConfirmMarkPhase = (phase) => phase === 'open' || phase === 'closed'
+
+  // 그 시간대에서 한 사람의 상태 ('confirmed' | 'changed' | null)
+  const getMemberSlotStatus = (slot, nickname) => (
+    slotStatusByKey.get(getSlotStatusKey({ ...slot, weekStart: weekStartKey, nickname })) ?? null
+  )
+
+  // 그 시간대에서 일정 변경한 사람. 다시 신청한 사람(people에 있는 사람)은 뺀다.
+  const getChangedNicknames = (slot, people) => {
+    const slotKey = getSlotLayoutKey({ ...slot, weekStart: weekStartKey })
+    const voters = new Set(people.map((person) => person.nickname))
+    return slotStatuses
+      .filter((entry) => entry.weekStart === weekStartKey && entry.status === 'changed' && getSlotLayoutKey(entry) === slotKey && !voters.has(entry.nickname))
+      .map((entry) => entry.nickname)
+  }
 
   // 그 시간대(이번 주)의 공대 · A/B · 대기 배치. 직접 배치가 있으면 반영한다. (DB의 _raid_slot_assignment와 같은 기준)
   const getSlotArrangement = useCallback((slot) => arrangeSlot(
@@ -3103,6 +3205,176 @@ function App() {
     ))
   }
 
+  // 참여 확정('confirm') · 확정 취소('unconfirm') · 일정 변경('change')을 내 캐릭터(그 시간대에 신청한 캐릭터)로 저장한다.
+  // 일정 변경은 그 시간대만 신청에서 빼고 '일정 변경' 줄에 이름을 남긴다. 알림의 되돌리기로 다시 넣을 수 있다.
+  const applySlotStatus = async (slot, action) => {
+    const run = { ...slot, weekStart: weekStartKey }
+    const nickname = loggedInNickname ? getMySlotNickname(run) : ''
+    const entry = raidSchedules.find((item) => (
+      item.nickname === nickname && item.attendance === '참'
+      && item.raidName === run.raidName && item.difficulty === run.difficulty && item.mode === run.mode
+      && (item.dayTimeSelection?.[run.day] ?? []).includes(run.time)
+    ))
+
+    if (!nickname || !entry) {
+      showToast(describeAuthResult('not_participant'), 'error', 'slot-status')
+      return
+    }
+
+    if (isSaving) {
+      return
+    }
+
+    // 일정 변경으로 이 시간대만 뺀 신청 (남은 시간이 없으면 null)
+    const selection = normalizeDayTimeSelection(entry.dayTimeSelection)
+    selection[run.day] = selection[run.day].filter((time) => time !== run.time)
+    const remaining = getSelectedDayList(selection).length > 0
+      ? { ...entry, dayTimeSelection: selection, days: getSelectedDayList(selection), times: getCombinedTimes(selection) }
+      : null
+    const replaceEntry = (list, next) => (next
+      ? list.map((item) => (item === entry || (item.nickname === entry.nickname && getScheduleKey(item) === getScheduleKey(entry)) ? next : item))
+      : list.filter((item) => !(item.nickname === entry.nickname && getScheduleKey(item) === getScheduleKey(entry))))
+
+    if (supabase) {
+      let result
+
+      setIsSaving(true)
+
+      try {
+        result = await setSlotStatus(nickname, sessionPassword, run, action)
+      } catch (error) {
+        showToast(`저장하지 못했어요. (${error.message})`, 'error', 'slot-status')
+        return
+      } finally {
+        setIsSaving(false)
+      }
+
+      if (result?.error) {
+        showToast(describeAuthResult(result.error), 'error', 'slot-status')
+        return
+      }
+
+      setSlotStatuses((prev) => replaceSlotStatuses(prev, run, (result.statuses ?? []).map((item) => normalizeSlotStatus(item)).filter(Boolean)))
+
+      if (action === 'change') {
+        setRaidSchedules((prev) => replaceEntry(prev, result.deleted || !result.schedule ? null : normalizeRaidScheduleEntry(result.schedule)))
+      }
+    } else {
+      // 로컬 모드: DB 함수와 같은 규칙으로 이 브라우저에만 저장한다.
+      const phase = getSlotConfirmPhase(run)
+
+      if (action !== 'change' && phase !== 'open') {
+        showToast(describeAuthResult(phase === 'before' ? 'confirm_not_open' : 'confirm_closed'), 'error', 'slot-status')
+        return
+      }
+
+      if (action === 'change' && phase === 'started') {
+        showToast(describeAuthResult('already_started'), 'error', 'slot-status')
+        return
+      }
+
+      setSlotStatuses((prev) => setSlotStatusEntry(prev, run, nickname, action === 'confirm' ? 'confirmed' : action === 'change' ? 'changed' : null))
+
+      if (action === 'change') {
+        setRaidSchedules((prev) => replaceEntry(prev, remaining && { ...remaining, updatedAt: new Date().toISOString() }))
+      }
+    }
+
+    const slotText = `${run.day}요일 ${formatTimeLabel(run.time)} ${run.raidName} ${run.difficulty} ${run.mode}`
+
+    if (action === 'confirm') {
+      showToast(`${slotText} 참여를 확정했어요.`, 'success', 'slot-status')
+    } else if (action === 'unconfirm') {
+      showToast(`${slotText} 참여 확정을 취소했어요.`, 'info', 'slot-status')
+    } else {
+      // 되돌리기: 뺀 시간을 원래 신청으로 다시 저장한다. (1분 안이면 신청 순서도 그대로 돌아간다)
+      const undoChange = async () => {
+        setIsSaving(true)
+
+        try {
+          const info = { attendance: '참', className: entry.className, power: entry.power, leadReady: entry.leadReady }
+
+          if (await persistSchedule(nickname, info, entry, entry.dayTimeSelection)) {
+            setSlotStatuses((prev) => setSlotStatusEntry(prev, run, nickname, null))
+            showToast('일정 변경을 되돌렸어요.', 'success', 'slot-status')
+          }
+        } finally {
+          setIsSaving(false)
+        }
+      }
+
+      showToast(`${slotText}에서 빠졌어요. '일정 변경' 줄에 이름이 남아요.`, 'success', 'slot-status', { label: '되돌리기', onClick: undoChange })
+    }
+  }
+
+  // 시간대 머리의 확정 인원 (정원에 든 사람 중 참여 확정한 사람)
+  const renderConfirmCount = (slot, arrangement) => {
+    if (!isConfirmMarkPhase(getSlotConfirmPhase(slot))) {
+      return null
+    }
+
+    const roster = arrangement.groups.flatMap((group) => group.members)
+    const confirmed = roster.filter((member) => getMemberSlotStatus(slot, member.nickname) === 'confirmed').length
+
+    return (
+      <span className={`slot-confirm-count ${confirmed === roster.length ? 'is-all' : ''}`} title="참여 확정한 인원 / 정원에 든 인원">
+        확정 {confirmed}/{roster.length}
+      </span>
+    )
+  }
+
+  // 그 시간대에서 일정 변경한 사람 줄
+  const renderChangedLine = (slot, people) => {
+    const changed = getChangedNicknames(slot, people)
+
+    return changed.length > 0 ? (
+      <div className="slot-changed" title="다른 시간에 가기로 해서 이 시간 신청에서 빠진 사람">
+        <span className="slot-changed-label">일정 변경 {changed.length}명</span>{' '}
+        {changed.join(', ')}
+      </div>
+    ) : null
+  }
+
+  // 내가 신청한 시간대의 참여 확정 · 일정 변경 버튼 (전날부터 시작 전까지)
+  const renderConfirmBar = (slot, myNickname) => {
+    const phase = getSlotConfirmPhase(slot)
+
+    if (!myNickname || !isConfirmMarkPhase(phase)) {
+      return null
+    }
+
+    const isConfirmed = getMemberSlotStatus(slot, myNickname) === 'confirmed'
+    const closesAt = getConfirmWindow(weekDates, slot.day, slot.time).closesAt
+    const closeText = formatTimeLabel(`${String(new Date(closesAt).getHours()).padStart(2, '0')}:${String(new Date(closesAt).getMinutes()).padStart(2, '0')}`)
+
+    return (
+      <div className={`slot-confirm-bar ${isConfirmed ? 'is-confirmed' : phase === 'open' ? 'is-pending' : ''}`}>
+        <span className="slot-confirm-state">
+          {isConfirmed ? '✓ 참여 확정' : phase === 'open' ? `참여 확정 필요 · ${closeText}까지` : '미확정 · 확정 마감'}
+        </span>
+        {phase === 'open' && (
+          <button
+            type="button"
+            className={isConfirmed ? 'secondary-button small-toggle' : 'primary-button small-toggle'}
+            disabled={isSaving}
+            onClick={() => applySlotStatus(slot, isConfirmed ? 'unconfirm' : 'confirm')}
+          >
+            {isConfirmed ? '확정 취소' : '참여 확정'}
+          </button>
+        )}
+        <button
+          type="button"
+          className="secondary-button small-toggle slot-change-button"
+          disabled={isSaving}
+          title="다른 시간에 가게 됐으면 눌러요. 이 시간 신청에서 빠지고 '일정 변경' 줄에 이름이 남아요."
+          onClick={() => applySlotStatus(slot, 'change')}
+        >
+          일정 변경
+        </button>
+      </div>
+    )
+  }
+
   // 클리어 표시 뒤 알림 문구. 신청이 빠진 사람이 있으면 함께 알린다.
   const getRunStatusMessage = (run, value, dropped) => (
     `${value ? `클리어 ${value}로 표시했어요.` : '클리어 표시를 지웠어요.'}${dropped.length > 0
@@ -3941,6 +4213,18 @@ function App() {
     && !nextRaidSlot?.isRallyCalled
     && !nextRaidSlot?.canCallRally
 
+  // 내 캐릭터가 신청한 시간대 중 지금 참여 확정을 받는데 아직 확정하지 않은 것 (시작 순)
+  const myPendingConfirms = loggedInNickname
+    ? raidSchedules
+      .filter((entry) => entry.attendance === '참' && myCharacters.includes(entry.nickname))
+      .flatMap((entry) => getDayTimePairs(entry.dayTimeSelection).map(([day, time]) => ({
+        nickname: entry.nickname,
+        slot: { day, time, raidName: entry.raidName, difficulty: entry.difficulty, mode: entry.mode },
+      })))
+      .filter(({ nickname, slot }) => getSlotConfirmPhase(slot) === 'open' && getMemberSlotStatus(slot, nickname) !== 'confirmed')
+      .sort((a, b) => getSlotStartDate(weekDates, a.slot.day, a.slot.time) - getSlotStartDate(weekDates, b.slot.day, b.slot.time))
+    : []
+
   // 모바일 파티 화면: 고른 요일에 신청이 있는 시간. 하나라도 있으면 빈 시간은 '더 보기'로 접는다.
   const mobilePartyDay = weekdayNames[mobileCalendarDayIndex]
   const partyTabKey = `${activeTabMeta.raid} ${activeTabMeta.difficulty} ${activeModeTab}`
@@ -4325,12 +4609,19 @@ function App() {
         }
       },
     })
-    const renderPill = (member, pillKey) => (
+    // 전날부터 시작 전까지는 이름에 참여 확정(✓) · 미확정(점선)을 표시한다. 배치를 바꾸는 중에는 뺀다.
+    const showConfirmMarks = !isArranging && isConfirmMarkPhase(getSlotConfirmPhase(slot))
+    const renderPill = (member, pillKey) => {
+      const isConfirmed = showConfirmMarks && getMemberSlotStatus(slot, member.nickname) === 'confirmed'
+
+      return (
       <span
         key={`${pillKey}-${member.nickname}`}
-        className={`time-member-pill ${isArranging ? 'is-arrangeable' : 'has-hover-tooltip'} ${pickedName === member.nickname ? 'is-picked' : ''}`}
+        className={`time-member-pill ${isArranging ? 'is-arrangeable' : 'has-hover-tooltip'} ${pickedName === member.nickname ? 'is-picked' : ''}${showConfirmMarks ? (isConfirmed ? ' is-confirmed' : ' is-unconfirmed') : ''}`}
+        title={showConfirmMarks ? (isConfirmed ? '참여 확정' : '미확정') : undefined}
         {...(isArranging ? getArrangePillProps(member) : getMemberPillProps(member))}
       >
+        {isConfirmed && <span className="confirm-mark" role="img" aria-label="참여 확정">✓</span>}
         <span className="nickname-with-icon">
           <img src={getClassIconPath(member.className)} alt={member.className} className="nickname-icon" />
           <span className={`member-name-wrap ${getNicknameClassName(member.nickname)}`}>
@@ -4343,7 +4634,8 @@ function App() {
         {renderEntriesLeft(slot.raidName, member.nickname)}
         {!isArranging && <MemberTooltip member={member} ownerNickname={altOwnerByNickname.get(member.nickname)} />}
       </span>
-    )
+      )
+    }
 
     return (
       <>
@@ -4386,6 +4678,7 @@ function App() {
             대기 {waiting.length}명: {waiting.map((member) => member.nickname).join(', ')}
           </div>
         )}
+        {!isArranging && renderChangedLine(slot, [...arrangement.groups.flatMap((group) => group.members), ...waiting])}
       </>
     )
   }
@@ -5191,7 +5484,8 @@ function App() {
               <p>6. 현황을 보다가 '나도 참여'를 누르면 그 시간대에 바로 신청돼요. 시간대마다 먼저 신청한 10명(초월 레이드는 5명)이 1공대(초월은 1파티), 그다음 10명(5명)이 2공대(2파티)이고, 그보다 늦으면 대기예요. 준비 확인과 클리어는 공대(파티)마다 따로 해요. 시간을 다시 저장해도 순서는 그대로예요.</p>
               <p>7. 에라쿠스 유적은 출발한 뒤 클리어할 때마다 '+1 클리어'를 눌러요. 준비 완료를 누른 사람이 1회씩 차감되고, 누군가 5회를 다 쓰는 클리어만 디스코드로 알려요. 5회를 다 쓴(0/5) 사람은 클리어한 시간대와 아직 시작하지 않은 에라쿠스 신청이 일정표에서 자동으로 빠져요. 클리어한 사람은 '이번 주 클리어'에서 볼 수 있어요.</p>
               <p>8. 비탄의 설원 · 무스펠은 클리어(O)를 누르면, 클리어한 사람(준비 완료를 누른 사람)의 이번 주 같은 난이도 신청 중 아직 시작하지 않은 시간이 일정표에서 자동으로 빠지고 그 자리는 대기자가 채워요. 클리어한 시간대는 그대로 남아요.</p>
-              <p>9. 수요일 리셋 뒤에는 '지난 신청 불러오기'로 지난 신청을 골라 다시 등록할 수 있어요. 다시 등록한 뒤 지운 신청도 다시 불러올 수 있어요.</p>
+              <p>9. 레이드 전날 00시부터 시작 4시간 전까지 '참여 확정'을 눌러요. (수요일 레이드는 수요일 00시부터) 확정한 사람은 이름에 ✓, 안 한 사람은 '미확정'으로 보여요. 다른 시간에 가게 됐으면 '일정 변경'을 눌러요. 그 시간 신청에서 빠지고 대기자가 올라오며, 이름은 그 시간의 '일정 변경' 줄에 남아요.</p>
+              <p>10. 수요일 리셋 뒤에는 '지난 신청 불러오기'로 지난 신청을 골라 다시 등록할 수 있어요. 다시 등록한 뒤 지운 신청도 다시 불러올 수 있어요.</p>
             </div>
           )}
 
@@ -5960,6 +6254,31 @@ function App() {
                 <small>{getPreOpenRaid(raidName, currentTime)?.openLabel} 오픈 · 다음 주 파티 보기 ›</small>
               </button>
             ))}
+            {/* 전날부터 시작 4시간 전까지: 내 신청 중 아직 참여 확정하지 않은 시간대 */}
+            {myPendingConfirms.length > 0 && (
+              <div className="confirm-needed" role="region" aria-label="참여 확정 필요">
+                <div className="confirm-needed-head">
+                  <strong>참여 확정이 필요해요 <span className="confirm-needed-count">{myPendingConfirms.length}건</span></strong>
+                  <small>시작 4시간 전까지 눌러 주세요. 못 가게 됐으면 '일정 변경'을 눌러요.</small>
+                </div>
+                {myPendingConfirms.map(({ nickname, slot }) => (
+                  <div key={`${nickname}-${getSlotLayoutKey({ ...slot, weekStart: weekStartKey })}`} className="confirm-needed-item">
+                    <span className="confirm-needed-slot">
+                      <strong>{slot.day} {formatTimeLabel(slot.time)}</strong> {slot.raidName} {slot.difficulty} · {slot.mode}
+                      {nickname !== loggedInNickname && <small> · {nickname}</small>}
+                    </span>
+                    <span className="confirm-needed-actions">
+                      <button type="button" className="primary-button small-toggle" disabled={isSaving} onClick={() => applySlotStatus(slot, 'confirm')}>
+                        참여 확정
+                      </button>
+                      <button type="button" className="secondary-button small-toggle" disabled={isSaving} onClick={() => applySlotStatus(slot, 'change')}>
+                        일정 변경
+                      </button>
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
             {renderMobileDayTabs('day', (day) => dayRaidSummary.find((item) => item.day === day)?.raidGroups.length > 0)}
             <div className="day-raid-summary-grid" data-mobile-day={isMobile ? mobileCalendarDayIndex : undefined}>
               {visibleDayRaidSummary.map(({ day, raidGroups }, dayIndex) => {
@@ -6006,12 +6325,18 @@ function App() {
                       {raidGroups.map(({ label, raidName, difficulty, mode, times, timeMembers, members }) => {
                         const groupKey = `${day}-${label}`
                         // rallyState: 준비 호출 중일 때 'checked' | 'waiting', 아니면 undefined
-                        const renderMember = (member, keyPrefix, rallyState) => (
+                        // confirmState: 참여 확정 표시를 보여 줄 때 'confirmed' | 'unconfirmed', 아니면 undefined
+                        const renderMember = (member, keyPrefix, rallyState, confirmState) => (
                           <span
                             key={`${keyPrefix}-${member.nickname}-${member.className}`}
-                            className={`day-raid-member has-hover-tooltip ${member.leadReady === 'O' ? 'is-leader' : ''} ${rallyState ? `rally-${rallyState}` : ''}`}
+                            className={`day-raid-member has-hover-tooltip ${member.leadReady === 'O' ? 'is-leader' : ''} ${rallyState ? `rally-${rallyState}` : ''} ${confirmState ? `is-${confirmState}` : ''}`}
                             {...getMemberPillProps(member)}
                           >
+                            {confirmState && (
+                              <span className={`confirm-tag ${confirmState === 'confirmed' ? 'is-done' : 'is-pending'}`}>
+                                {confirmState === 'confirmed' ? '확정' : '미확정'}
+                              </span>
+                            )}
                             {rallyState && (
                               <span className="day-raid-member-check" title={rallyState === 'checked' ? '준비 완료' : '아직 준비 안 함'}>
                                 {rallyState === 'checked' ? '✓' : '·'}
@@ -6072,6 +6397,11 @@ function App() {
                                 const hasLeader = timeVoters.some((member) => member.leadReady === 'O')
                                 // 어제까지의 요일인데 준비 호출이 없으면 점선으로 흐리게 보여 준다. (DB에는 저장하지 않음)
                                 const isPastDay = weekDates[dayIndex].getTime() < activeDayStartTime
+                                // 전날부터 시작 전까지는 펼친 명단에 확정 · 미확정을 붙인다.
+                                const showConfirmMarks = isConfirmMarkPhase(getSlotConfirmPhase(slotRun))
+                                const getConfirmState = (member) => (showConfirmMarks
+                                  ? (getMemberSlotStatus(slotRun, member.nickname) === 'confirmed' ? 'confirmed' : 'unconfirmed')
+                                  : undefined)
                                 const slotNicknames = [...new Set(slotPeople.map((member) => member.nickname))]
                                 // 파티마다 준비 확인 · 클리어 기록 (2파티는 정원을 넘었을 때만 있다)
                                 const partyStates = partyGroups.map(({ party, members: partyMembers }) => {
@@ -6279,6 +6609,7 @@ function App() {
                                         <span className="day-raid-time-count">{formatArrangementHeadcount(slotArrangement, slotFullSize)}</span>
                                       </span>
                                       {isSlotVoter && <span className="my-slot-badge">내 시간{hasMultipleParties && myParty ? ` · ${getPartyGroupLabel(raidName, myParty)}` : ''}</span>}
+                                      {renderConfirmCount(slotRun, slotArrangement)}
                                       {!hasLeader && <span className="slot-warn" title="리딩 가능한 사람이 없어요">리더 없음</span>}
                                       {progressText && <span className={`day-raid-progress ${isProgressFailed ? 'is-failed' : ''}`}>{progressText}</span>}
                                       {!isExpanded && (
@@ -6320,6 +6651,9 @@ function App() {
                                       </button>
                                     )}
                                     </div>
+                                    {/* 전날부터 시작 전까지 내 시간대에 참여 확정 · 일정 변경 버튼, 그리고 일정 변경한 사람 줄 */}
+                                    {isSlotVoter && renderConfirmBar(slotRun, mySlotNickname)}
+                                    {renderChangedLine(slotRun, slotPeople)}
                                     {/* 버튼은 내가 신청한 시간대에만 보인다. 남의 시간대는 이미 진행된 준비 · 클리어 기록만 보여 준다.
                                         클리어는 전원 준비가 끝나야 고를 수 있어서 그 전에는 숨긴다. 2파티면 파티마다 한 줄씩 보여 준다. */}
                                     {isActionOpen && (isSlotVoter || isAnyRallyCalled || isAnyCleared) && partyStates.map((ps) => {
@@ -6378,13 +6712,14 @@ function App() {
                                               member,
                                               `${rowKey}-p${ps.party}`,
                                               ps.isRallyCalled ? (ps.rallyCheckins.includes(member.nickname) ? 'checked' : 'waiting') : undefined,
+                                              getConfirmState(member),
                                             ))}
                                           </Fragment>
                                         ))}
                                         {waitingPeople.length > 0 && (
                                           <span className="day-raid-overflow-label">대기 (신청 순)</span>
                                         )}
-                                        {waitingPeople.map((member) => renderMember(member, `${rowKey}-overflow`))}
+                                        {waitingPeople.map((member) => renderMember(member, `${rowKey}-overflow`, undefined, getConfirmState(member)))}
                                       </div>
                                     )}
                                   </div>
@@ -6673,6 +7008,8 @@ function App() {
                         >
                           {isMySlot && <span className="my-slot-badge">내 시간</span>}
                           <span className="empty-text">-</span>
+                          {/* 모두 일정 변경해서 빈 칸이 됐어도 누가 빠졌는지 남긴다. */}
+                          {renderChangedLine({ raidName: activeTabMeta.raid, difficulty: activeTabMeta.difficulty, mode: activeModeTab, day: dayLabel, time }, [])}
                           {/* 모바일은 하루씩 보여 칸이 넓으니 빈 시간에도 바로 첫 신청을 할 수 있게 한다. */}
                           {isMobile && renderJoinButton(
                             { raidName: activeTabMeta.raid, difficulty: activeTabMeta.difficulty, mode: activeModeTab, day: dayLabel, time },
@@ -6709,6 +7046,7 @@ function App() {
                             {formatArrangementHeadcount(arrangement, fullSize)}
                           </span>
                           {!hasLeader && <span className="slot-warn">리더 없음</span>}
+                          {renderConfirmCount(cellSlot, arrangement)}
                           {arrangement.isManual && !isArranging && (
                             <span className="slot-manual-badge" title={`${layoutRecord?.updatedBy ?? '리딩 가능자'}님이 직접 옮긴 배치예요. 새로 신청한 사람은 신청순으로 빈자리에 들어가요.`}>
                               직접 배치

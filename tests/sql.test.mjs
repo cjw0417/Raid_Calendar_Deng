@@ -696,6 +696,69 @@ check('미리 신청 넘기기: 끈 트리거는 다시 켜짐', (await rows(`se
 check('미리 신청 넘기기: 한 번 더 돌려도 옮길 것 없음', (await rows(`select public.carry_over_preopen_schedules('루드라 챌린지') n`))[0].n, 0)
 check('미리 신청 넘기기 함수는 밖에서 못 부름', (await rows(`select has_function_privilege('anon','public.carry_over_preopen_schedules(text)','execute') a`))[0].a, false)
 
+// ---------- 참여 확정 · 일정 변경 ----------
+await db.exec(read('supabase_slot_status.sql'))
+await db.exec(read('supabase_slot_status.sql'))
+console.log('PASS 참여 확정 SQL 실행 (2회)')
+check('실시간 대상에 확정 표 추가', (await rows(`select count(*)::int c from pg_publication_tables where pubname='supabase_realtime' and tablename='raid_slot_status'`))[0].c, 1)
+const confirmTimes = async (week, day, time) => (await rows(
+  `select to_char(opens_at at time zone 'Asia/Seoul','MM-DD HH24:MI') o, to_char(closes_at at time zone 'Asia/Seoul','MM-DD HH24:MI') c, to_char(starts_at at time zone 'Asia/Seoul','MM-DD HH24:MI') s from public._slot_confirm_times($1::date,$2,$3)`,
+  [week, day, time],
+))[0]
+check('확정 시간: 수요일은 수 00시부터 (주가 바뀌는 날)', await confirmTimes('2026-12-02', '수', '21:00'), { o: '12-02 00:00', c: '12-02 17:00', s: '12-02 21:00' })
+check('확정 시간: 토요일은 전날(금) 00시부터 시작 4시간 전까지', await confirmTimes('2026-12-02', '토', '21:00'), { o: '12-04 00:00', c: '12-05 17:00', s: '12-05 21:00' })
+check('확정 시간: 24:00은 그 요일 밤 12시', await confirmTimes('2026-12-02', '목', '00:00'), { o: '12-02 00:00', c: '12-03 20:00', s: '12-04 00:00' })
+
+// 확정 시간 계산만 대역으로 바꿔 열림 · 마감 · 시작 후를 만든다. (끝나면 파일을 다시 실행해 되돌린다)
+const setConfirmWindow = (opens, closes, starts) => db.exec(`
+  create or replace function public._slot_confirm_times(p_week_start date, p_day text, p_time text)
+  returns table (opens_at timestamptz, closes_at timestamptz, starts_at timestamptz)
+  language sql as $$ select now() + interval '${opens}', now() + interval '${closes}', now() + interval '${starts}' $$;
+`)
+const slotStatus = async (nick, action, day = '금', time = '20:00') => (await rows(
+  `select public.member_set_slot_status($1,'pw',$2::date,$3,$4,'무스펠','어려움','트라이',$5) r`, [nick, weekStart, day, time, action],
+))[0].r
+const statusOf = async (nick, day = '금', time = '20:00') => (await rows(
+  `select status from public.raid_slot_status where week_start=$1::date and day=$2 and time=$3 and raid_name='무스펠' and difficulty='어려움' and mode='트라이' and nickname=$4`,
+  [weekStart, day, time, nick],
+))[0]?.status ?? null
+const HARD = { difficulty: '어려움' }
+await save('확정1', selection(['금', '20:00']), HARD)
+await save('확정2', selection(['금', '20:00'], ['토', '20:00']), HARD)
+await save('확정3', selection(['금', '20:00']), HARD)
+
+await setConfirmWindow('-1 hour', '3 hours', '7 hours')
+let statusResult = await slotStatus('확정1', 'confirm')
+check('참여 확정', [statusResult.error ?? 'ok', await statusOf('확정1')], ['ok', 'confirmed'])
+check('확정하면 그 시간대 상태 목록을 돌려줌', statusResult.statuses.map((s) => [s.nickname, s.status]), [['확정1', 'confirmed']])
+check('신청하지 않은 사람은 확정 불가', (await slotStatus('외부인', 'confirm')).error, 'not_participant')
+check('잘못된 동작은 거절', (await slotStatus('확정1', 'delete')).error, 'bad_request')
+await slotStatus('확정1', 'unconfirm')
+check('확정 취소', await statusOf('확정1'), null)
+await slotStatus('확정1', 'confirm')
+await save('확정1', selection(['토', '20:00']), HARD)
+check('신청에서 그 시간대를 빼면 확정 표시도 지워짐', await statusOf('확정1'), null)
+await save('확정1', selection(['금', '20:00']), HARD)
+
+await setConfirmWindow('1 hour', '5 hours', '9 hours')
+check('전날 전에는 확정 불가', (await slotStatus('확정1', 'confirm')).error, 'confirm_not_open')
+await setConfirmWindow('-10 hours', '-1 hour', '3 hours')
+check('시작 4시간 전이 지나면 확정 불가', (await slotStatus('확정1', 'confirm')).error, 'confirm_closed')
+
+statusResult = await slotStatus('확정2', 'change')
+check('일정 변경: 마감 뒤에도 시작 전이면 가능', statusResult.error ?? 'ok', 'ok')
+check('일정 변경: 그 시간대만 신청에서 빠짐', [statusResult.deleted, statusResult.schedule.day_time_selection], [false, { 토: ['20:00'] }])
+check('일정 변경: 상태가 남음', await statusOf('확정2'), 'changed')
+check('일정 변경: 그 시간대 신청자에서 빠짐', (await rows(`select nickname from public._raid_slot_voters($1::date,'금','20:00','무스펠','어려움','트라이') where nickname like '확정%' order by nickname`, [weekStart])).map((r) => r.nickname), ['확정1', '확정3'])
+statusResult = await slotStatus('확정3', 'change')
+check('일정 변경: 남은 시간이 없으면 신청을 지움', [statusResult.deleted, statusResult.schedule, (await rows(`select count(*)::int c from public.raid_schedules where nickname='확정3'`))[0].c], [true, null, 0])
+await save('확정2', selection(['금', '20:00'], ['토', '20:00']), HARD)
+check('다시 신청하면 일정 변경 표시가 지워짐', await statusOf('확정2'), null)
+await setConfirmWindow('-10 hours', '-5 hours', '-1 hour')
+check('시작한 뒤에는 일정 변경 불가', (await slotStatus('확정2', 'change')).error, 'already_started')
+await db.exec(read('supabase_slot_status.sql'))
+check('확정 함수는 누구나, 내부 함수는 못 부름', (await rows(`select has_function_privilege('anon','public.member_set_slot_status(text,text,date,text,text,text,text,text,text)','execute') a, has_function_privilege('anon','public._slot_confirm_times(date,text,text)','execute') b, has_table_privilege('anon','public.raid_slot_status','insert') c`))[0], { a: true, b: false, c: false })
+
 await db.exec(`
   create or replace function public._verify_member_password(p_nickname text, p_password text, p_allow_initial boolean)
   returns text language sql as $$ select 'invalid'::text $$;

@@ -1484,6 +1484,62 @@ for (const device of ['pc', 'mobile']) {
   await context.close()
 }
 
+// ---------- 참여 확정 · 일정 변경 ----------
+{
+  // 2026-12-04(금) 15:00: 금 21:00은 17:00까지, 토 21:00은 금 00:00부터 확정을 받는 중이고, 일 21:00은 아직 전날이 아니다.
+  const WEEK = '2026-12-02T10:00:00+09:00'
+  const mine = sched(NICK, 0, { 금: ['21:00'], 토: ['21:00'], 일: ['21:00'] }, { id: 'cf-me', updatedAt: WEEK, slotSignedAt: { '금|21:00': '2026-12-02T10:00:00+09:00' } })
+  const others = ['확정A', '확정B', '미확정C'].map((name, i) => sched(name, i + 1, { 금: ['21:00'] }, {
+    id: `cf-${i}`, updatedAt: WEEK, slotSignedAt: { '금|21:00': `2026-12-02T10:0${i + 1}:00+09:00` },
+  }))
+  const slotOf = (nickname, day, status) => ({ weekStart: '2026-12-02', day, time: '21:00', raidName: '무스펠', difficulty: '보통', mode: '트라이', nickname, status })
+  const statuses = [slotOf('확정A', '금', 'confirmed'), slotOf('확정B', '금', 'confirmed'), slotOf('변경D', '금', 'changed')]
+  const { page, context } = await open(LOCAL, {
+    now: '2026-12-04T15:00:00+09:00',
+    schedules: [mine, ...others],
+    extraStorage: { 'raid-calendar-slot-status-v1': JSON.stringify(statuses) },
+  })
+  await login(page)
+  const pendingItems = () => page.locator('.confirm-needed-item .confirm-needed-slot').allInnerTexts()
+  check('확정: 확정을 받는 내 시간대만 위에 (일요일은 아직)', (await pendingItems()).map((text) => text.replace(/\s+/g, ' ')), ['금 21:00 무스펠 보통 · 트라이', '토 21:00 무스펠 보통 · 트라이'])
+  const friRow = page.locator('[id="day-raid-row-금-무스펠 / 보통 / 트라이-21:00"]')
+  check('확정: 시간 줄에 확정 인원', await friRow.locator('.slot-confirm-count').innerText(), '확정 2/4')
+  check('확정: 내 시간 줄에 확정 버튼과 마감 시각', [await friRow.locator('.slot-confirm-state').innerText(), await friRow.locator('.slot-confirm-bar button').allInnerTexts()], ['참여 확정 필요 · 17:00까지', ['참여 확정', '일정 변경']])
+  check('확정: 일정 변경한 사람 줄', (await friRow.locator('.slot-changed').innerText()).replace(/\s+/g, ' '), '일정 변경 1명 변경D')
+  await friRow.locator('.day-raid-time-toggle').click()
+  check('확정: 펼친 명단에 확정 · 미확정', await friRow.locator('.day-raid-member .confirm-tag').allInnerTexts(), ['미확정', '확정', '확정', '미확정'])
+  await pcTab(page, '파티')
+  await pickTarget(page)
+  const friCell = page.locator('[id="calendar-slot-금-21:00"]')
+  check('확정: 파티 표 이름에 ✓ (확정 2명), 나머지는 미확정', [await friCell.locator('.time-member-pill.is-confirmed').count(), await friCell.locator('.time-member-pill.is-unconfirmed').count()], [2, 2])
+  check('확정: 파티 표 칸에도 확정 인원 · 일정 변경 줄', [await friCell.locator('.slot-confirm-count').innerText(), (await friCell.locator('.slot-changed').innerText()).includes('변경D')], ['확정 2/4', true])
+  check('확정: 아직 전날이 아닌 일요일 칸은 표시 없음', await page.locator('[id="calendar-slot-일-21:00"] .slot-confirm-count').count(), 0)
+  await page.locator('.confirm-needed').screenshot({ path: join(out, 'pc-confirm-needed.png') })
+  await friCell.screenshot({ path: join(out, 'pc-confirm-cell.png') })
+
+  await page.locator('.confirm-needed-item', { hasText: '금 21:00' }).locator('button', { hasText: '참여 확정' }).click()
+  await page.waitForFunction(() => [...document.querySelectorAll('.toast-message')].some((t) => t.innerText.includes('참여를 확정했어요')))
+  check('확정: 누르면 위 목록에서 빠지고 3/4', [(await pendingItems()).length, await friCell.locator('.slot-confirm-count').innerText()], [1, '확정 3/4'])
+  check('확정: 이 브라우저에 저장', await page.evaluate((nick) => JSON.parse(localStorage.getItem('raid-calendar-slot-status-v1')).some((s) => s.nickname === nick && s.day === '금' && s.status === 'confirmed'), NICK), true)
+
+  await page.locator('.confirm-needed-item', { hasText: '토 21:00' }).locator('button', { hasText: '일정 변경' }).click()
+  await page.waitForFunction(() => [...document.querySelectorAll('.toast-message')].some((t) => t.innerText.includes('빠졌어요')))
+  const mySel = () => page.evaluate((nick) => JSON.parse(localStorage.getItem('raid-calendar-raid-schedules-v1')).find((e) => e.nickname === nick)?.dayTimeSelection, NICK)
+  check('일정 변경: 그 시간만 내 신청에서 빠짐', [(await mySel())['토'], (await mySel())['금']], [[], ['21:00']])
+  check('일정 변경: 그 칸의 일정 변경 줄에 이름', (await page.locator('[id="calendar-slot-토-21:00"] .slot-changed').innerText()).includes(NICK))
+  await page.locator('.toast-action', { hasText: '되돌리기' }).click()
+  await page.waitForFunction(() => [...document.querySelectorAll('.toast-message')].some((t) => t.innerText.includes('일정 변경을 되돌렸어요')))
+  check('일정 변경 되돌리기: 신청이 다시 들어가고 줄에서 빠짐', [(await mySel())['토'], await page.locator('[id="calendar-slot-토-21:00"] .slot-changed').count()], [['21:00'], 0])
+  await context.close()
+
+  // 마감(시작 4시간 전) 뒤: 확정 버튼은 없고 일정 변경만
+  const late = await open(LOCAL, { now: '2026-12-04T18:00:00+09:00', schedules: [mine, ...others] })
+  await login(late.page)
+  const lateRow = late.page.locator('[id="day-raid-row-금-무스펠 / 보통 / 트라이-21:00"]')
+  check('마감 뒤: 미확정 표시와 일정 변경 버튼만', [await lateRow.locator('.slot-confirm-state').innerText(), await lateRow.locator('.slot-confirm-bar button').allInnerTexts()], ['미확정 · 확정 마감', ['일정 변경']])
+  await late.context.close()
+}
+
 // ---------- PC는 기존 방식 유지 ----------
 {
   const { page, context } = await open(LOCAL, { schedules: [...crowd, sched(NICK, 0, { 토: ['22:00'] }, { id: 'mine' })], showGuide: true })

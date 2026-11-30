@@ -314,6 +314,89 @@ export function saveLocalSlotLayouts(list) {
   }
 }
 
+// ---------- 참여 확정 · 일정 변경 (supabase_slot_status.sql) ----------
+// 상태 한 건: { weekStart, day, time, raidName, difficulty, mode, nickname, status: 'confirmed' | 'changed' }
+export function normalizeSlotStatus(entry) {
+  if (!entry?.nickname || !['confirmed', 'changed'].includes(entry.status)) {
+    return null
+  }
+
+  return {
+    weekStart: entry.week_start ?? entry.weekStart,
+    day: entry.day,
+    time: entry.time,
+    raidName: entry.raid_name ?? entry.raidName,
+    difficulty: entry.difficulty,
+    mode: entry.mode,
+    nickname: entry.nickname,
+    status: entry.status,
+    updatedAt: entry.updated_at ?? entry.updatedAt ?? null,
+  }
+}
+
+// 상태 한 건의 키 (시간대 키 + 닉네임)
+export function getSlotStatusKey(entry) {
+  return `${getSlotLayoutKey(entry)}|${entry.nickname}`
+}
+
+// 그 시간대의 상태들을 새 목록(statuses)으로 바꾼다. 서버가 그 시간대 상태를 통째로 돌려줄 때 쓴다.
+export function replaceSlotStatuses(list, slot, statuses) {
+  const slotKey = getSlotLayoutKey(slot)
+  return [...list.filter((entry) => getSlotLayoutKey(entry) !== slotKey), ...statuses]
+}
+
+// 한 사람의 상태를 바꾼다. status가 null이면 지운다.
+export function setSlotStatusEntry(list, slot, nickname, status) {
+  const key = getSlotStatusKey({ ...slot, nickname })
+  const rest = list.filter((entry) => getSlotStatusKey(entry) !== key)
+  return status ? [...rest, { ...slot, nickname, status, updatedAt: new Date().toISOString() }] : rest
+}
+
+const SLOT_STATUS_STORAGE_KEY = 'raid-calendar-slot-status-v1'
+
+export function loadLocalSlotStatuses() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(SLOT_STATUS_STORAGE_KEY) ?? '[]')
+    return Array.isArray(parsed) ? parsed.map((entry) => normalizeSlotStatus(entry)).filter(Boolean) : []
+  } catch {
+    return []
+  }
+}
+
+export function saveLocalSlotStatuses(list) {
+  try {
+    localStorage.setItem(SLOT_STATUS_STORAGE_KEY, JSON.stringify(list))
+  } catch {
+    // Ignore storage errors.
+  }
+}
+
+// 참여 확정은 레이드 전날 00시부터 시작 4시간 전까지 받는다. (DB의 _slot_confirm_times와 같은 기준)
+// 수요일 레이드는 주가 수요일 00시에 바뀌므로 수요일 00시부터 받는다.
+export const CONFIRM_CLOSE_BEFORE_MS = 4 * 60 * 60 * 1000
+
+export function getConfirmWindow(weekDates, day, time) {
+  const dayIndex = weekdayNames.indexOf(day)
+  const startsAt = getSlotStartDate(weekDates, day, time).getTime()
+  const dayBefore = new Date(weekDates[dayIndex])
+  dayBefore.setDate(dayBefore.getDate() - 1)
+  dayBefore.setHours(0, 0, 0, 0)
+
+  return {
+    opensAt: Math.max(dayBefore.getTime(), weekDates[0].getTime()),
+    closesAt: startsAt - CONFIRM_CLOSE_BEFORE_MS,
+    startsAt,
+  }
+}
+
+// 'before'(전날 전) | 'open'(확정 받는 중) | 'closed'(확정 마감, 시작 전) | 'started'(시작함)
+export function getConfirmPhase(window, nowTime) {
+  if (nowTime < window.opensAt) return 'before'
+  if (nowTime < window.closesAt) return 'open'
+  if (nowTime < window.startsAt) return 'closed'
+  return 'started'
+}
+
 // 그 파티의 인원을 신청순으로 자른다 (party: 1 | 2). 직접 배치 전의 예전 클리어 기록을 셀 때만 쓴다.
 export function getPartyMembers(people, fullSize, party = 1) {
   return people.slice((party - 1) * fullSize, party * fullSize)
