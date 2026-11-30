@@ -761,6 +761,10 @@ input::placeholder {
   --raid-accent: #c39bff;
 }
 
+.saved-schedule-item.raid-rudra-challenge {
+  --raid-accent: #ff7a9c;
+}
+
 .saved-schedule-item::before {
   content: '';
   position: absolute;
@@ -3161,6 +3165,48 @@ input::placeholder {
 
 .upcoming-raid-modal .save-confirm-actions {
   grid-template-columns: 1fr;
+}
+
+/* 오픈 전 레이드 미리 신청 확인 팝업: 두 줄 안내 + 취소 / 신청하기 */
+.upcoming-raid-modal.pre-open-confirm-modal p {
+  white-space: pre-line;
+  line-height: 1.5;
+}
+
+.pre-open-confirm-modal .pre-open-requirement {
+  display: block;
+  margin-top: -4px;
+  margin-bottom: 12px;
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
+.upcoming-raid-modal.pre-open-confirm-modal .save-confirm-actions {
+  grid-template-columns: 1fr 1fr;
+}
+
+/* 오픈 전이지만 미리 신청받는 레이드 버튼: 이름 아래에 오픈 날짜 */
+.chip-grid.segmented .chip.is-pre-open {
+  flex-direction: column;
+  gap: 1px;
+  white-space: normal;
+  line-height: 1.2;
+  text-align: center;
+}
+
+/* 입장 조건 안내 (예: 전투력 1.2M 이상). 지금 전투력이 모자라면 붉게 */
+.field-hint.raid-requirement {
+  margin-top: 6px;
+  color: #ffd27a;
+}
+
+.field-hint.raid-requirement.is-warn {
+  color: #ffc2c2;
+  font-weight: 700;
+}
+
+.field-hint.pre-open-hint {
+  color: #ffd27a;
 }
 
 .upcoming-date {

@@ -542,11 +542,11 @@ const toastText = (page) => page.locator('.toast').allInnerTexts().then((texts) 
   check('모바일: 빈 시간에 바로 신청', await page.locator('[id="calendar-slot-토-19:00"] .my-slot-badge').count(), 1)
   await page.selectOption('.mobile-raid-select select >> nth=0', '비탄의 설원 보통')
   check('모바일: 레이드를 바꾸면 그 레이드 시간표', await page.locator('[id="calendar-slot-토-19:00"] .my-slot-badge').count(), 0)
-  await page.selectOption('.mobile-raid-select select >> nth=0', 'upcoming:rudra-challenge')
+  await page.selectOption('.mobile-raid-select select >> nth=0', 'upcoming:ascension-fortress')
   check('모바일: 오픈 예정 레이드는 팝업만 띄우고 선택 유지', [
     await page.locator('.upcoming-raid-modal p').innerText(),
     await page.locator('.mobile-raid-select select >> nth=0').inputValue(),
-  ], ['12/2일 오픈 예정입니다.', '비탄의 설원 보통'])
+  ], ['1/20일 오픈 예정입니다.', '비탄의 설원 보통'])
   await page.locator('.upcoming-raid-modal button', { hasText: '확인' }).tap()
   check('모바일: 확인을 누르면 팝업 닫힘', await page.locator('.upcoming-raid-modal').count(), 0)
 
@@ -1368,6 +1368,59 @@ for (const device of ['pc', 'mobile']) {
   await context.close()
 }
 
+// ---------- 오픈 전 미리 신청 (루드라 챌린지, 12/2 오픈 · 전투력 1.2M 이상) ----------
+{
+  // 2026-11-30(월) 20:30: 오픈 전 주. 수~일은 이번 주에 이미 지난 시간이라 오픈하는 주의 시간으로 받는다.
+  const { page, context } = await open(LOCAL, { now: '2026-11-30T20:30:00+09:00' })
+  await login(page)
+  const rudraChip = page.locator('[aria-label="레이드"] button', { hasText: '루드라 챌린지' })
+  check('미리 신청: 버튼에 오픈 날짜', (await rudraChip.innerText()).includes('12/2 오픈'))
+  await rudraChip.click()
+  check('미리 신청: 고르면 확인 팝업', [
+    await page.locator('.pre-open-confirm-modal p').innerText(),
+    await page.locator('[aria-label="레이드"] .chip.active').count(),
+  ], ['루드라 챌린지는 12/2일 부터 시작됩니다.\n그럼에도 신청하시겠습니까?', 0])
+  await page.locator('.pre-open-confirm-modal').screenshot({ path: join(out, 'pc-preopen-confirm.png') })
+  await page.locator('.pre-open-confirm-modal button', { hasText: '취소' }).click()
+  check('미리 신청: 취소하면 고르지 않음', [await page.locator('.pre-open-confirm-modal').count(), await page.locator('[aria-label="레이드"] .chip.active').count()], [0, 0])
+  await rudraChip.click()
+  await page.locator('.pre-open-confirm-modal button', { hasText: '신청하기' }).click()
+  check('미리 신청: 신청하기를 누르면 고르고 난이도는 바로 채움', [
+    await page.locator('[aria-label="레이드"] .chip.active').count(),
+    await page.locator('[aria-label="난이도"] button').allInnerTexts(),
+    await page.locator('[aria-label="난이도"] button.active').count(),
+  ], [1, ['일반'], 1])
+  check('미리 신청: 입장 조건과 모자란 전투력 안내', [
+    await page.locator('.raid-requirement').innerText(),
+    (await page.locator('.raid-requirement').getAttribute('class')).includes('is-warn'),
+  ], ['입장 조건: 전투력 1.2M 이상 · 지금 전투력(700~800k)으로는 신청할 수 없어요', true])
+  await page.locator('[aria-label="공략 방식"] button', { hasText: '트라이' }).click()
+  const wed = page.locator('[aria-label="수요일 20:00"]')
+  const mon = page.locator('[aria-label="월요일 22:00"]')
+  check('미리 신청: 지난 수요일은 고를 수 있고 월요일은 막음', [
+    (await wed.getAttribute('class')).includes('is-blocked'),
+    (await mon.getAttribute('class')).includes('is-blocked'),
+  ], [false, true])
+  await mon.click({ force: true })
+  check('미리 신청: 월 · 화를 누르면 이유 알림', (await toastText(page)).includes('수~일 시간만 미리 신청'))
+  await wed.click()
+  check('미리 신청: 수요일 고름', await wed.getAttribute('aria-pressed'), 'true')
+  await page.locator('#schedule-day-field').screenshot({ path: join(out, 'pc-preopen-form.png') })
+  await page.locator('.member-actions .primary-button').click()
+  check('미리 신청: 전투력이 모자라면 저장 막음', (await toastText(page)).includes('전투력 1.2M 이상만 신청할 수 있어요'))
+  check('미리 신청: 막히면 저장 안 됨', await page.evaluate(() => JSON.parse(localStorage.getItem('raid-calendar-raid-schedules-v1')).filter((e) => e.raidName === '루드라 챌린지').length), 0)
+  await page.locator('.character-summary button').click()
+  await page.fill('#power', '1250')
+  await page.locator('#power').blur()
+  check('미리 신청: 전투력을 올리면 경고 사라짐', (await page.locator('.raid-requirement').getAttribute('class')).includes('is-warn'), false)
+  await page.locator('.member-actions .primary-button').click()
+  await page.waitForFunction(() => [...document.querySelectorAll('.toast')].some((el) => el.innerText.includes('저장했어요')))
+  const savedRudra = await page.evaluate(() => JSON.parse(localStorage.getItem('raid-calendar-raid-schedules-v1')).filter((e) => e.raidName === '루드라 챌린지'))
+  check('미리 신청: 수요일 20시로 저장', savedRudra.map((e) => [e.difficulty, e.mode, e.dayTimeSelection['수'], e.power]), [['일반', '트라이', ['20:00'], '1250M']])
+  check('미리 신청: 저장된 신청이 이번 주 일정에 다음 레이드로 뜨지 않음', (await page.locator('.summary-strip').innerText()).includes('루드라'), false)
+  await context.close()
+}
+
 // ---------- PC는 기존 방식 유지 ----------
 {
   const { page, context } = await open(LOCAL, { schedules: [...crowd, sched(NICK, 0, { 토: ['22:00'] }, { id: 'mine' })], showGuide: true })
@@ -1391,13 +1444,21 @@ for (const device of ['pc', 'mobile']) {
     await page.locator('[aria-label="난이도"] button.active').count(),
   ], [['보통', '어려움'], 0])
   await pickTarget(page)
-  await page.locator('[aria-label="레이드"] .chip.upcoming', { hasText: '루드라 챌린지' }).click()
+  await page.locator('[aria-label="레이드"] .chip.upcoming', { hasText: '승천의 요새' }).click()
   check('PC: 오픈 예정 레이드는 가운데 팝업으로 날짜 알림', [
     await page.locator('.save-confirm-backdrop .upcoming-raid-modal p').innerText(),
     await page.locator('[aria-label="레이드"] .chip.upcoming.active').count(),
-  ], ['12/2일 오픈 예정입니다.', 0])
+  ], ['1/20일 오픈 예정입니다.', 0])
   await page.locator('.upcoming-raid-modal button', { hasText: '확인' }).click()
   check('PC: 확인을 누르면 팝업 닫힘', await page.locator('.upcoming-raid-modal').count(), 0)
+  // 오픈한 뒤(12/23)의 루드라 챌린지는 확인 팝업 없이 바로 고른다.
+  await page.locator('[aria-label="레이드"] button', { hasText: '루드라 챌린지' }).click()
+  check('PC: 오픈한 루드라 챌린지는 팝업 없이 고르고 난이도 채움', [
+    await page.locator('.save-confirm-backdrop').count(),
+    await page.locator('[aria-label="난이도"] button.active').allInnerTexts(),
+    (await page.locator('[aria-label="레이드"] button', { hasText: '루드라 챌린지' }).innerText()).includes('오픈'),
+  ], [0, ['일반'], false])
+  await pickTarget(page)
   await pcTab(page, '파티')
   await page.locator('.raid-tab.upcoming', { hasText: '승천의 요새' }).click()
   check('PC: 레이드 탭에서도 오픈 날짜 팝업', await page.locator('.upcoming-raid-modal p').innerText(), '1/20일 오픈 예정입니다.')

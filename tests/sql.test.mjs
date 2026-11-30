@@ -640,6 +640,36 @@ if (isPastMonday) {
   check('대기자가 빠지면 알림 없음 (직접 배치 있음)', await monSent(), before)
 }
 
+// 오픈 전 미리 신청 넘기기 (루드라 챌린지): 지난주에 저장된 미리 신청만 이번 주로 옮기고, 신청 순서는 그대로 둔다.
+await db.exec(read('supabase_preopen_carryover.sql').split('-- [예약 작업]')[0])
+await db.exec(read('supabase_preopen_carryover.sql').split('-- [예약 작업]')[0])
+console.log('PASS 미리 신청 넘기기 SQL 실행 (예약 작업 부분 제외, 2회)')
+for (const nick of ['미리1', '미리2', '미리옛날', '미리무스펠']) {
+  await save(nick, selection(['수', '20:00']), { raid: nick === '미리무스펠' ? '무스펠' : '루드라 챌린지', difficulty: nick === '미리무스펠' ? '보통' : '일반', power: '1300M' })
+}
+await db.exec(`alter table public.raid_schedules disable trigger user`)
+await db.exec(`
+  update public.raid_schedules set updated_at = public._current_week_start() - interval '2 days', slot_signed_at = '{"수|20:00":"2020-01-01T00:00:01+00:00"}' where nickname = '미리1';
+  update public.raid_schedules set updated_at = public._current_week_start() - interval '1 day', slot_signed_at = '{"수|20:00":"2020-01-01T00:00:02+00:00"}' where nickname = '미리2';
+  update public.raid_schedules set updated_at = public._current_week_start() - interval '10 days' where nickname = '미리옛날';
+  update public.raid_schedules set updated_at = public._current_week_start() - interval '1 day' where nickname = '미리무스펠';
+`)
+await db.exec(`alter table public.raid_schedules enable trigger user`)
+check('미리 신청 넘기기: 지난주 루드라 신청 2건만 옮김', (await rows(`select public.carry_over_preopen_schedules('루드라 챌린지') n`))[0].n, 2)
+check(
+  '미리 신청 넘기기: 옮긴 신청은 이번 주, 2주 전 · 다른 레이드는 그대로',
+  (await rows(`select nickname, updated_at >= public._current_week_start() as this_week from public.raid_schedules where nickname like '미리%' order by nickname`)).map((r) => [r.nickname, r.this_week]),
+  [['미리1', true], ['미리2', true], ['미리무스펠', false], ['미리옛날', false]],
+)
+check(
+  '미리 신청 넘기기: 신청 순서(slot_signed_at)는 그대로',
+  (await rows(`select slot_signed_at ->> '수|20:00' s from public.raid_schedules where nickname in ('미리1', '미리2') order by nickname`)).map((r) => r.s),
+  ['2020-01-01T00:00:01+00:00', '2020-01-01T00:00:02+00:00'],
+)
+check('미리 신청 넘기기: 끈 트리거는 다시 켜짐', (await rows(`select tgenabled from pg_trigger where tgname = 'raid_schedules_slot_signed_at'`))[0].tgenabled, 'O')
+check('미리 신청 넘기기: 한 번 더 돌려도 옮길 것 없음', (await rows(`select public.carry_over_preopen_schedules('루드라 챌린지') n`))[0].n, 0)
+check('미리 신청 넘기기 함수는 밖에서 못 부름', (await rows(`select has_function_privilege('anon','public.carry_over_preopen_schedules(text)','execute') a`))[0].a, false)
+
 await db.exec(`
   create or replace function public._verify_member_password(p_nickname text, p_password text, p_allow_initial boolean)
   returns text language sql as $$ select 'invalid'::text $$;

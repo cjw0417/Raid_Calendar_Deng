@@ -29,6 +29,20 @@ export const raidOptions = [
     fullSize: 5,
     modes: ['1단계(트라이)', '2단계(트라이)', '3단계(트라이)', '1단계(반숙이상)', '2단계(반숙이상)', '3단계(반숙이상)'],
   },
+  {
+    id: 'rudra-challenge',
+    label: '루드라 챌린지',
+    tag: '(event)',
+    // 난이도 구분이 없다. 고르면 바로 채워진다.
+    difficulties: ['일반'],
+    // 입장 조건: 전투력 (k 단위, 1200 = 1.2M) 이상
+    minPowerK: 1200,
+    // 오픈 시각(한국 시간). 이 시각 전에는 고를 때 확인 팝업을 띄우고, 오픈하는 주의 시간으로 미리 신청받는다.
+    // 미리 받은 신청은 오픈 시각에 DB 예약 작업(supabase_preopen_carryover.sql)이 새 주 신청으로 옮긴다.
+    openAt: '2026-12-02T00:00:00+09:00',
+    openLabel: '12/2',
+    modes: ['일반(트라이)', '일반(반숙이상)'],
+  },
 ]
 
 // 레이드에서 고를 수 있는 난이도. 레이드를 아직 안 골랐으면 기본(보통 · 어려움)을 보여 준다.
@@ -39,6 +53,36 @@ export function getRaidDifficulties(raidLabel) {
 // 일주일 입장 횟수 제한. 0이면 제한 없음.
 export function getRaidWeeklyLimit(raidLabel) {
   return raidOptions.find((raid) => raid.label === raidLabel)?.weeklyLimit ?? 0
+}
+
+// 입장 조건 전투력 (k 단위). 0이면 조건 없음.
+export function getRaidMinPowerK(raidLabel) {
+  return raidOptions.find((raid) => raid.label === raidLabel)?.minPowerK ?? 0
+}
+
+// 전투력이 입장 조건을 못 넘는지. 조건이 없는 레이드면 false.
+export function isBelowRaidMinPower(raidLabel, power) {
+  const minPowerK = getRaidMinPowerK(raidLabel)
+  return minPowerK > 0 && getPowerValue(power) < minPowerK
+}
+
+// 입장 조건 안내 문구 (예: "전투력 1.2M 이상")
+export function formatRaidMinPower(raidLabel) {
+  const minPowerK = getRaidMinPowerK(raidLabel)
+  return minPowerK >= 1000 ? `전투력 ${minPowerK / 1000}M 이상` : `전투력 ${minPowerK}k 이상`
+}
+
+// 아직 오픈 전인 레이드면 그 레이드 정보, 아니면 null. (오픈 전이어도 미리 신청은 받는다)
+export function getPreOpenRaid(raidLabel, now = new Date()) {
+  const raid = raidOptions.find((option) => option.label === raidLabel)
+  return raid?.openAt && now.getTime() < new Date(raid.openAt).getTime() ? raid : null
+}
+
+// 오픈 전 미리 신청에서 아직 고를 수 없는 요일. 이번 주 월 · 화는 오픈 전 시간이라 오픈한 뒤에 고른다.
+export const PRE_OPEN_BLOCKED_DAYS = ['월', '화']
+
+export function getPreOpenConfirmMessage(raid) {
+  return `${raid.label}는 ${raid.openLabel}일 부터 시작됩니다.\n그럼에도 신청하시겠습니까?`
 }
 
 // 한 타임 정원. 레이드마다 다를 수 있다. (DB의 _raid_full_size와 같은 값이어야 한다)
@@ -326,7 +370,6 @@ export function compareRaidTarget(a, b) {
 // 난이도 · 공략 방식이 정해지면 여기서 빼고 raidOptions · raidTabOptions · raidDifficultyAvailability에 추가한다.
 export const upcomingRaids = [
   // tag는 이름 아래 줄에 작게 붙는다.
-  { id: 'rudra-challenge', label: '루드라 챌린지', tag: '(event)', openDate: '12/2' },
   { id: 'ascension-fortress', label: '승천의 요새', tag: '(5성역)', openDate: '1/20' },
 ]
 
@@ -395,12 +438,14 @@ export const raidTabOptions = [
   { id: 'erakus-1', label: '에라쿠스 유적 1단계', raid: '에라쿠스 유적', difficulty: '1단계' },
   { id: 'erakus-2', label: '에라쿠스 유적 2단계', raid: '에라쿠스 유적', difficulty: '2단계' },
   { id: 'erakus-3', label: '에라쿠스 유적 3단계', raid: '에라쿠스 유적', difficulty: '3단계' },
+  { id: 'rudra-challenge', label: '루드라 챌린지', raid: '루드라 챌린지', difficulty: '일반' },
 ]
 
 export const raidDifficultyAvailability = {
   무스펠: ['보통', '어려움'],
   '비탄의 설원': ['보통', '어려움'],
   '에라쿠스 유적': ['1단계', '2단계', '3단계'],
+  '루드라 챌린지': ['일반'],
 }
 
 export const STORAGE_KEY = 'raid-calendar-members-v1'

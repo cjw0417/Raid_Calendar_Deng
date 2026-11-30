@@ -35,6 +35,12 @@ import {
   upcomingRaids,
   getUpcomingRaidMessage,
   getRaidDifficulties,
+  getRaidMinPowerK,
+  isBelowRaidMinPower,
+  formatRaidMinPower,
+  getPreOpenRaid,
+  getPreOpenConfirmMessage,
+  PRE_OPEN_BLOCKED_DAYS,
   compareRaidTarget,
   getRaidWeeklyLimit,
   countWeeklyEntries,
@@ -244,6 +250,8 @@ function App() {
   const [clearAllConfirmOpen, setClearAllConfirmOpen] = useState(false)
   // 오픈 예정 레이드를 눌렀을 때 가운데 띄우는 안내 (누른 레이드)
   const [upcomingRaidNotice, setUpcomingRaidNotice] = useState(null)
+  // 오픈 전 레이드(루드라 챌린지)를 고를 때 띄우는 '그럼에도 신청하시겠습니까?' 확인 팝업
+  const [preOpenConfirmRaid, setPreOpenConfirmRaid] = useState(null)
   // 요일별 신청 현황에서 내가 신청한 시간대만 보기 (이 브라우저에 기억)
   const [showOnlyMine, setShowOnlyMine] = useState(() => {
     try {
@@ -670,6 +678,23 @@ function App() {
     setUpcomingRaidNotice(raid)
   }
 
+  // 신청 폼에서 레이드를 고른다.
+  const selectFormRaid = (raid) => {
+    setProfile((prev) => ({
+      ...prev,
+      raidFocus: raid.id,
+      // 성역(보통 · 어려움) ↔ 초월(1~3단계)처럼 난이도 종류가 바뀌면 다시 고르게 비운다. 난이도가 하나뿐이면 바로 채운다.
+      difficulty: raid.difficulties.includes(prev.difficulty)
+        ? prev.difficulty
+        : raid.difficulties.length === 1 ? raid.difficulties[0] : '',
+    }))
+  }
+
+  // 입장 조건(전투력)을 못 넘어 신청할 수 없다는 알림 문구
+  const getMinPowerMessage = (raidName, power) => (
+    `${raidName}는 ${formatRaidMinPower(raidName)}만 신청할 수 있어요.${power ? ` (지금 전투력 ${power})` : ''}`
+  )
+
   const dismissToast = (id) => {
     setToasts((prev) => prev.filter((toast) => toast.id !== id))
   }
@@ -758,6 +783,19 @@ function App() {
   }
   // 레이드 · 난이도 · 공략 방식을 모두 골라야 요일/시간을 선택할 수 있다.
   const isScheduleTargetSelected = Boolean(currentScheduleTarget.raidName && currentScheduleTarget.difficulty && currentScheduleTarget.mode)
+  // 고른 레이드가 아직 오픈 전이면 그 레이드 정보. 오픈 전에는 수~일을 오픈하는 주의 같은 요일 · 시간으로 미리 받는다.
+  const preOpenRaid = getPreOpenRaid(selectedRaidLabel, currentTime)
+  const isFormPreOpen = Boolean(preOpenRaid)
+
+  // 폼 시간표에서 이 칸을 새로 고를 수 없는 시간인지.
+  // 오픈 전 레이드는 이번 주에 이미 지난 수~일 칸만 받는다. 이번 주에는 지난 시간이라 알림 · 준비 확인이 돌지 않고,
+  // 오픈 시각에 DB 예약 작업이 새 주 신청으로 옮기면 그 주의 같은 요일 · 시간이 된다.
+  const isFormSlotClosed = (day, time) => (
+    preOpenRaid ? PRE_OPEN_BLOCKED_DAYS.includes(day) || !isPastSlot(day, time) : isPastSlot(day, time)
+  )
+  const preOpenSlotMessage = preOpenRaid
+    ? `${preOpenRaid.label}는 ${preOpenRaid.openLabel} 오픈 전이라 수~일 시간만 미리 신청할 수 있어요. 월 · 화는 오픈한 뒤에 골라 주세요.`
+    : ''
   const currentScheduleKey = isScheduleTargetSelected ? getScheduleKey(currentScheduleTarget) : null
   const savedCurrentSchedule = currentScheduleKey
     ? raidSchedules.find((entry) => entry.nickname === currentNickname && getScheduleKey(entry) === currentScheduleKey)
@@ -788,6 +826,11 @@ function App() {
         return
       }
 
+      // 오픈 전 미리 신청은 다음 주 시간이라 이번 주의 다른 레이드 신청과 겹치지 않는다.
+      if (!isSameTarget && isFormPreOpen) {
+        return
+      }
+
       getDayTimePairs(entry.dayTimeSelection).forEach(([day, time]) => {
         const slotKey = `${day}|${time}`
 
@@ -800,7 +843,7 @@ function App() {
     })
 
     return { takenSlots: taken, otherRaidSlots: others }
-  }, [raidSchedules, myCharacters, currentNickname, currentScheduleKey])
+  }, [raidSchedules, myCharacters, currentNickname, currentScheduleKey, isFormPreOpen])
 
   // "부캐명 · 무스펠 보통 트라이" 처럼 겹친 신청을 알려 주는 문구
   const describeTakenSlot = (entry) => (
@@ -836,7 +879,7 @@ function App() {
           return
         }
 
-        if (!dayTimes.includes(time) && getSelectableTimesForSelectedDay(day).includes(time) && !takenSlots.has(`${day}|${time}`) && !isPastSlot(day, time)) {
+        if (!dayTimes.includes(time) && getSelectableTimesForSelectedDay(day).includes(time) && !takenSlots.has(`${day}|${time}`) && !isFormSlotClosed(day, time)) {
           nextSelection[day] = [...dayTimes, time]
         }
       })
@@ -883,8 +926,8 @@ function App() {
       return `다른 캐릭터로 이미 신청한 시간이에요: ${describeTakenSlot(takenBy)}`
     }
 
-    if (isPastSlot(day, time)) {
-      return '이미 지난 시간이라 고를 수 없어요.'
+    if (isFormSlotClosed(day, time)) {
+      return preOpenRaid ? preOpenSlotMessage : '이미 지난 시간이라 고를 수 없어요.'
     }
 
     return isCurrentEntriesExhausted ? entriesExhaustedMessage : ''
@@ -955,7 +998,7 @@ function App() {
 
     const selectablePairs = pairs.filter(([day, time]) => (
       getSelectableTimesForSelectedDay(day).includes(time)
-      && ((currentDayTimeSelection[day] ?? []).includes(time) || (!takenSlots.has(`${day}|${time}`) && !isPastSlot(day, time)))
+      && ((currentDayTimeSelection[day] ?? []).includes(time) || (!takenSlots.has(`${day}|${time}`) && !isFormSlotClosed(day, time)))
     ))
 
     if (selectablePairs.length === 0) {
@@ -1732,6 +1775,8 @@ function App() {
   const closeTopPopup = () => {
     if (upcomingRaidNotice) {
       setUpcomingRaidNotice(null)
+    } else if (preOpenConfirmRaid) {
+      setPreOpenConfirmRaid(null)
     } else if (guideOpen) {
       closeGuide()
     } else if (memberDetail) {
@@ -1769,7 +1814,7 @@ function App() {
 
   // 모바일 뒤로 가기: 팝업이 열려 있으면 닫고, 아니면 이전 탭으로 돌아간다. 처음 탭에서 누르면 그때 앱을 벗어난다.
   const openPopupCount = [
-    upcomingRaidNotice, guideOpen, memberDetail, pendingRunStatus, clearAllConfirmOpen, restoreConfirmOpen, altManagerOpen, passwordChangeOpen, mobileMenuOpen,
+    upcomingRaidNotice, preOpenConfirmRaid, guideOpen, memberDetail, pendingRunStatus, clearAllConfirmOpen, restoreConfirmOpen, altManagerOpen, passwordChangeOpen, mobileMenuOpen,
   ].filter(Boolean).length
 
   useEffect(() => {
@@ -2351,6 +2396,11 @@ function App() {
       return
     }
 
+    if (isBelowRaidMinPower(selectedRaidLabel, profile.power)) {
+      showToast(getMinPowerMessage(selectedRaidLabel, profile.power), 'error')
+      return
+    }
+
     // 골라 둔 뒤에 다른 캐릭터로 같은 시간을 저장했을 수 있어 저장 전에 한 번 더 본다.
     const conflictLines = getDayTimePairs(currentDayTimeSelection)
       .filter(([day, time]) => takenSlots.has(`${day}|${time}`))
@@ -2480,6 +2530,7 @@ function App() {
 
     const targetKeys = [...unsavedScheduleKeys]
     const skipped = []
+    const skippedLowPower = []
     let savedCount = 0
 
     setIsSaving(true)
@@ -2492,6 +2543,12 @@ function App() {
         // 시간을 모두 뺀 조합은 저장 대신 삭제를 해야 해서 건너뛴다.
         if (getSelectedDayList(selection).length === 0) {
           skipped.push(formatScheduleKey(key))
+          continue
+        }
+
+        // 입장 조건(전투력)을 못 넘는 레이드는 저장하지 않는다.
+        if (isBelowRaidMinPower(raidName, profile.power)) {
+          skippedLowPower.push(raidName)
           continue
         }
 
@@ -2520,6 +2577,10 @@ function App() {
 
     if (skipped.length > 0) {
       showToast(`시간을 모두 뺀 조합은 건너뛰었어요. 그 조합을 폼에 불러와 '신청 삭제'로 지울 수 있어요: ${skipped.join(' / ')}`, 'info')
+    }
+
+    if (skippedLowPower.length > 0) {
+      showToast([...new Set(skippedLowPower)].map((raidName) => getMinPowerMessage(raidName, profile.power)).join('\n'), 'error')
     }
   }
 
@@ -2555,6 +2616,7 @@ function App() {
     const skipped = []
     const skippedPast = []
     const skippedExhausted = []
+    const skippedLowPower = []
     let restoredCount = 0
 
     setIsSaving(true)
@@ -2564,6 +2626,12 @@ function App() {
         // 이번 주 횟수를 다 쓴 레이드(에라쿠스 주 5회)는 다시 등록하지 않는다.
         if (getEntriesLeft(entry.raidName, nickname) === 0) {
           skippedExhausted.push(entry.raidName)
+          continue
+        }
+
+        // 입장 조건(전투력)을 못 넘는 레이드도 다시 등록하지 않는다.
+        if (isBelowRaidMinPower(entry.raidName, profile.power || entry.power)) {
+          skippedLowPower.push(entry.raidName)
           continue
         }
 
@@ -2624,6 +2692,10 @@ function App() {
 
     if (skippedExhausted.length > 0) {
       showToast(`이번 주 횟수를 다 써서 뺀 레이드: ${[...new Set(skippedExhausted)].join(', ')}`, 'info')
+    }
+
+    if (skippedLowPower.length > 0) {
+      showToast(`입장 조건(전투력)이 모자라 뺀 레이드: ${[...new Set(skippedLowPower)].map((raidName) => `${raidName}(${formatRaidMinPower(raidName)})`).join(', ')}`, 'info')
     }
   }
 
@@ -2841,6 +2913,12 @@ function App() {
       power: characterSource.power,
       leadReady: characterSource.leadReady,
     }
+
+    if (isBelowRaidMinPower(raidName, info.power)) {
+      showToast(getMinPowerMessage(raidName, info.power), 'error')
+      return
+    }
+
     const nextSelection = normalizeDayTimeSelection(savedEntry?.dayTimeSelection)
     nextSelection[day] = [...nextSelection[day], time]
 
@@ -3912,7 +3990,7 @@ function App() {
           getSelectableTimesForSelectedDay(day).includes(time)
           && !(currentDayTimeSelection[day] ?? []).includes(time)
           && !takenSlots.has(`${day}|${time}`)
-          && !isPastSlot(day, time)
+          && !isFormSlotClosed(day, time)
         ))
         .map((time) => [day, time]))
 
@@ -3960,7 +4038,11 @@ function App() {
   // 모바일 시간 고르기: 요일을 고르고 큰 시간 버튼을 누른다. 그 시간에 신청한 인원도 함께 보여 준다.
   const renderMobileTimePicker = () => {
     const day = weekdayNames[mobileCalendarDayIndex]
-    const date = weekDates[mobileCalendarDayIndex]
+    // 오픈 전 미리 신청은 오픈하는 주(다음 주)의 날짜를 보여 준다.
+    const date = new Date(weekDates[mobileCalendarDayIndex])
+    if (preOpenRaid) {
+      date.setDate(date.getDate() + 7)
+    }
     const times = getSelectableTimesForSelectedDay(day)
     const selectedTimes = currentDayTimeSelection[day] ?? []
     const targetKey = `${selectedRaidLabel} ${profile.difficulty} ${profile.mode}`
@@ -3983,11 +4065,11 @@ function App() {
             const isSelected = selectedTimes.includes(time)
             const blockReason = getSlotBlockReason(day, time, isSelected)
             const peopleCount = isScheduleTargetSelected ? (memberByRaidDateTime.get(`${day}-${time}`)?.[targetKey] ?? []).length : 0
-            const isPast = isPastSlot(day, time)
+            const isClosed = isFormSlotClosed(day, time)
             const otherRaids = otherRaidSlots.get(`${day}|${time}`)
             const subText = takenSlots.has(`${day}|${time}`)
               ? '신청함'
-              : isPast ? '지남' : peopleCount > 0 ? `${peopleCount}명 신청` : ' '
+              : isClosed ? (preOpenRaid ? '오픈 후' : '지남') : peopleCount > 0 ? `${peopleCount}명 신청` : ' '
 
             return (
               <button
@@ -4739,6 +4821,42 @@ function App() {
         </div>
       )}
 
+      {preOpenConfirmRaid && (
+        <div className="save-confirm-backdrop" onClick={() => setPreOpenConfirmRaid(null)}>
+          <div
+            className="save-confirm-modal upcoming-raid-modal pre-open-confirm-modal"
+            role="alertdialog"
+            aria-label={`${preOpenConfirmRaid.label} 미리 신청 확인`}
+            onClick={(event) => event.stopPropagation()}
+          >
+            <h3>
+              {preOpenConfirmRaid.label}
+              <small>{preOpenConfirmRaid.tag}</small>
+            </h3>
+            <p>{getPreOpenConfirmMessage(preOpenConfirmRaid)}</p>
+            {preOpenConfirmRaid.minPowerK > 0 && (
+              <small className="pre-open-requirement">입장 조건: {formatRaidMinPower(preOpenConfirmRaid.label)}</small>
+            )}
+            <div className="save-confirm-actions">
+              <button type="button" className="secondary-button" onClick={() => setPreOpenConfirmRaid(null)}>
+                취소
+              </button>
+              <button
+                type="button"
+                className="primary-button"
+                autoFocus
+                onClick={() => {
+                  selectFormRaid(preOpenConfirmRaid)
+                  setPreOpenConfirmRaid(null)
+                }}
+              >
+                신청하기
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {clearAllConfirmOpen && (
         <div className="save-confirm-backdrop" onClick={() => setClearAllConfirmOpen(false)}>
           <div className="save-confirm-modal" onClick={(event) => event.stopPropagation()}>
@@ -5199,22 +5317,31 @@ function App() {
             <div className={`field-group ${showTargetWarning && !selectedRaidLabel ? 'is-missing' : ''}`}>
               <label>레이드</label>
               <div className="chip-grid segmented raid-chip-grid" role="group" aria-label="레이드">
-                {raidOptions.map((raid) => (
-                  <button
-                    key={raid.id}
-                    type="button"
-                    className={selectedRaidLabel === raid.label ? 'chip active' : 'chip'}
-                    aria-pressed={selectedRaidLabel === raid.label}
-                    onClick={() => setProfile((prev) => ({
-                      ...prev,
-                      raidFocus: raid.id,
-                      // 성역(보통 · 어려움) ↔ 초월(1~3단계)처럼 난이도 종류가 바뀌면 다시 고르게 비운다.
-                      difficulty: raid.difficulties.includes(prev.difficulty) ? prev.difficulty : '',
-                    }))}
-                  >
-                    {raid.tag ? <span className="raid-chip-label">{raid.label}<br /><small>{raid.tag}</small></span> : raid.label}
-                  </button>
-                ))}
+                {raidOptions.map((raid) => {
+                  const isPreOpen = Boolean(getPreOpenRaid(raid.label, currentTime))
+
+                  return (
+                    <button
+                      key={raid.id}
+                      type="button"
+                      className={`chip${selectedRaidLabel === raid.label ? ' active' : ''}${isPreOpen ? ' is-pre-open' : ''}`}
+                      aria-pressed={selectedRaidLabel === raid.label}
+                      aria-haspopup={isPreOpen ? 'dialog' : undefined}
+                      onClick={() => {
+                        // 오픈 전 레이드는 한 번 확인한 뒤에 고른다. (이미 골라 둔 상태면 다시 묻지 않는다)
+                        if (isPreOpen && selectedRaidLabel !== raid.label) {
+                          setPreOpenConfirmRaid(raid)
+                          return
+                        }
+
+                        selectFormRaid(raid)
+                      }}
+                    >
+                      {raid.tag ? <span className="raid-chip-label">{raid.label}<br /><small>{raid.tag}</small></span> : raid.label}
+                      {isPreOpen && <small className="upcoming-date">{raid.openLabel} 오픈 · 미리 신청</small>}
+                    </button>
+                  )
+                })}
                 {upcomingRaids.map((raid) => (
                   <button
                     key={raid.id}
@@ -5228,6 +5355,14 @@ function App() {
                   </button>
                 ))}
               </div>
+
+              {/* 입장 조건이 있는 레이드(루드라 챌린지 1.2M 이상): 조건과, 지금 전투력이 모자라면 그 사실을 알린다. */}
+              {getRaidMinPowerK(selectedRaidLabel) > 0 && (
+                <p className={`field-hint raid-requirement${profile.power && isBelowRaidMinPower(selectedRaidLabel, profile.power) ? ' is-warn' : ''}`}>
+                  입장 조건: {formatRaidMinPower(selectedRaidLabel)}
+                  {profile.power && isBelowRaidMinPower(selectedRaidLabel, profile.power) && ` · 지금 전투력(${profile.power})으로는 신청할 수 없어요`}
+                </p>
+              )}
 
               {/* 횟수 제한 레이드(에라쿠스 주 5회): 이 캐릭터의 남은 횟수와 직접 조정 */}
               {currentEntryUsage && currentNickname && (
@@ -5342,6 +5477,11 @@ function App() {
                   ? '갈 수 있는 시간을 모두 눌러요. (24:00 = 밤 12시)'
                   : '칸을 누르거나 끌어서 골라요. (24:00 = 밤 12시)'}
             </p>
+            {preOpenRaid && isScheduleTargetSelected && (
+              <p className="field-hint pre-open-hint">
+                {preOpenRaid.openLabel} 오픈 전 미리 신청이에요. 고른 수~일 시간은 {preOpenRaid.openLabel}(수)부터 시작하는 주의 시간으로 저장돼요. 월 · 화는 오픈한 뒤에 고를 수 있어요.
+              </p>
+            )}
             {isMobile ? renderMobileTimePicker() : (
             <>
             <div className="time-pick-wrap">
@@ -5394,7 +5534,7 @@ function App() {
                         <button
                           key={`${day}-${time}`}
                           type="button"
-                          className={`time-pick-cell${isSelected ? ' is-selected' : ''}${takenBy ? ' is-taken' : ''}${otherRaids ? ' has-other-raid' : ''}${isPastSlot(day, time) ? ' is-past' : ''}${blockReason ? ' is-blocked' : ''}`}
+                          className={`time-pick-cell${isSelected ? ' is-selected' : ''}${takenBy ? ' is-taken' : ''}${otherRaids ? ' has-other-raid' : ''}${isFormSlotClosed(day, time) ? ' is-past' : ''}${blockReason ? ' is-blocked' : ''}`}
                           aria-pressed={isSelected}
                           aria-label={`${day}요일 ${formatTimeLabel(time)}`}
                           aria-disabled={Boolean(blockReason)}
@@ -5420,7 +5560,7 @@ function App() {
               {otherRaidSlots.size > 0 && (
                 <span><i className="other-raid-dot" aria-hidden="true" />다른 레이드도 신청함 (함께 신청 가능)</span>
               )}
-              <span><i className="time-pick-legend-swatch is-past" aria-hidden="true" />지난 시간</span>
+              <span><i className="time-pick-legend-swatch is-past" aria-hidden="true" />{preOpenRaid ? '오픈 후에 고를 시간' : '지난 시간'}</span>
               <span><i className="time-pick-legend-swatch is-unavailable" aria-hidden="true" />없는 시간</span>
             </div>
             </>
