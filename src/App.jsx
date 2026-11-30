@@ -36,6 +36,7 @@ import {
   getUpcomingRaidMessage,
   getRaidDifficulties,
   getRaidMinPowerK,
+  isDropOnClearRaid,
   isBelowRaidMinPower,
   formatRaidMinPower,
   getPreOpenRaid,
@@ -3052,7 +3053,10 @@ function App() {
       }
 
       setRaidRuns((prev) => upsertRaidRun(prev, normalizeRaidRun(result.run)))
-      showToast(value ? `클리어 ${value}로 표시했어요.` : '클리어 표시를 지웠어요.', 'success')
+      // DB가 실제로 신청을 뺀 사람만. (SQL을 다시 실행하기 전이면 dropped가 없다)
+      const dropped = Array.isArray(result.dropped) ? result.dropped : []
+      dropClearedSchedules(run, dropped)
+      showToast(getRunStatusMessage(run, value, dropped), 'success')
       return
     }
 
@@ -3071,8 +3075,40 @@ function App() {
     const clearLog = value === 'O' ? [{ at: new Date().toISOString(), by: nickname, members: departed.length > 0 ? departed : partyRoster }] : []
 
     setRaidRuns((prev) => upsertRaidRun(prev, { ...current, cleared: value, clearedBy: value ? nickname : null, clearLog }))
-    showToast(value ? `클리어 ${value}로 표시했어요.` : '클리어 표시를 지웠어요.', 'success')
+
+    // 설원 · 무스펠: 클리어한 사람의 같은 난이도 남은 신청을 뺀다. (DB의 member_set_raid_run_status와 같은 기준)
+    const dropped = value === 'O' && current.cleared !== 'O' && isDropOnClearRaid(run.raidName) && run.weekStart === weekStartKey
+      ? clearLog[0].members.filter((name) => dropExhaustedSlots(raidSchedules, {
+        raidName: run.raidName, nickname: name, weekStartTime, difficulty: run.difficulty, keepCleared: true,
+        cleared: { difficulty: run.difficulty, mode: run.mode, day: run.day, time: run.time },
+      }).removed > 0)
+      : []
+    dropClearedSchedules(run, dropped)
+    showToast(getRunStatusMessage(run, value, dropped), 'success')
   }
+
+  // 설원 · 무스펠을 클리어(O)한 사람의 이번 주 같은 난이도 신청 중 아직 시작하지 않은 시간을 화면에서도 바로 뺀다. 클리어한 시간대는 남긴다.
+  const dropClearedSchedules = (run, nicknames) => {
+    if (nicknames.length === 0) {
+      return
+    }
+
+    const now = new Date()
+    const cleared = { difficulty: run.difficulty, mode: run.mode, day: run.day, time: run.time }
+    setRaidSchedules((prev) => nicknames.reduce(
+      (list, nickname) => dropExhaustedSlots(list, {
+        raidName: run.raidName, nickname, weekStartTime, now, cleared, difficulty: run.difficulty, keepCleared: true,
+      }).entries,
+      prev,
+    ))
+  }
+
+  // 클리어 표시 뒤 알림 문구. 신청이 빠진 사람이 있으면 함께 알린다.
+  const getRunStatusMessage = (run, value, dropped) => (
+    `${value ? `클리어 ${value}로 표시했어요.` : '클리어 표시를 지웠어요.'}${dropped.length > 0
+      ? `\n${dropped.join(', ')}님의 남은 ${run.raidName} ${run.difficulty} 신청을 일정표에서 뺐어요.`
+      : ''}`
+  )
 
   // 횟수 제한 레이드(에라쿠스 유적)에서 지금 클리어를 누르면 차감될 사람: 출발한 사람(준비 완료로 된 신청자) 중 횟수가 남은 사람을 정원까지.
   // DB의 _raid_clear_add와 같은 기준이어야 한다. 지난주 시간대는 신청자와 남은 횟수를 알 수 없어 준비 완료로 된 사람으로 본다.
@@ -4792,6 +4828,8 @@ function App() {
               {pendingRunStatus.action === 'clear-count' && `의 클리어를 1회 추가합니다. ${pendingRunStatus.finishing.join(', ')}님이 이번 주 횟수를 모두 쓰게 돼요. 이 시간대와 아직 시작하지 않은 ${pendingRunStatus.run.raidName} 신청은 일정표에서 자동으로 빠져요. (클리어 기록은 남고, 되돌려도 신청은 다시 들어가지 않아요)`}
               {pendingRunStatus.action === 'remind' && '의 준비 확인을 디스코드로 한 번 더 알립니다. 지금 신청한 인원과 아직 준비 안 한 인원이 함께 가요. (시간대마다 두 번까지)'}
               {pendingRunStatus.action === 'cleared' && '를 클리어(O)로 표시합니다.'}
+              {pendingRunStatus.action === 'cleared' && isDropOnClearRaid(pendingRunStatus.run.raidName) && pendingRunStatus.run.weekStart === weekStartKey
+                && ` 클리어한 사람의 아직 시작하지 않은 ${pendingRunStatus.run.raidName} ${pendingRunStatus.run.difficulty} 신청은 일정표에서 자동으로 빠져요. (이 시간대 기록은 남고, 되돌려도 신청은 다시 들어가지 않아요)`}
               {supabase && pendingRunStatus.action === 'start' && ' 디스코드 알림이 연결되어 있으면 채널에 알림이 가요.'}
               {supabase && (pendingRunStatus.action === 'call' || pendingRunStatus.action === 'cleared' || pendingRunStatus.action === 'clear-count') && (pendingRunStatus.alreadyNotified
                 ? ' 이미 디스코드로 알렸기 때문에 다시 알리지 않아요.'
@@ -5152,7 +5190,8 @@ function App() {
               <p>5. 못 가는 시간은 시간표에서 빼고 저장해요. 시간을 모두 빼면 저장 버튼이 '신청 삭제'로 바뀌어요.</p>
               <p>6. 현황을 보다가 '나도 참여'를 누르면 그 시간대에 바로 신청돼요. 시간대마다 먼저 신청한 10명(초월 레이드는 5명)이 1공대(초월은 1파티), 그다음 10명(5명)이 2공대(2파티)이고, 그보다 늦으면 대기예요. 준비 확인과 클리어는 공대(파티)마다 따로 해요. 시간을 다시 저장해도 순서는 그대로예요.</p>
               <p>7. 에라쿠스 유적은 출발한 뒤 클리어할 때마다 '+1 클리어'를 눌러요. 준비 완료를 누른 사람이 1회씩 차감되고, 누군가 5회를 다 쓰는 클리어만 디스코드로 알려요. 5회를 다 쓴(0/5) 사람은 클리어한 시간대와 아직 시작하지 않은 에라쿠스 신청이 일정표에서 자동으로 빠져요. 클리어한 사람은 '이번 주 클리어'에서 볼 수 있어요.</p>
-              <p>8. 수요일 리셋 뒤에는 '지난 신청 불러오기'로 지난 신청을 골라 다시 등록할 수 있어요. 다시 등록한 뒤 지운 신청도 다시 불러올 수 있어요.</p>
+              <p>8. 비탄의 설원 · 무스펠은 클리어(O)를 누르면, 클리어한 사람(준비 완료를 누른 사람)의 이번 주 같은 난이도 신청 중 아직 시작하지 않은 시간이 일정표에서 자동으로 빠지고 그 자리는 대기자가 채워요. 클리어한 시간대는 그대로 남아요.</p>
+              <p>9. 수요일 리셋 뒤에는 '지난 신청 불러오기'로 지난 신청을 골라 다시 등록할 수 있어요. 다시 등록한 뒤 지운 신청도 다시 불러올 수 있어요.</p>
             </div>
           )}
 

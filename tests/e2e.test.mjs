@@ -1453,6 +1453,37 @@ for (const device of ['pc', 'mobile']) {
   await context.close()
 }
 
+// ---------- 설원 · 무스펠: 클리어(O)하면 클리어한 사람의 같은 난이도 남은 신청이 빠짐 ----------
+{
+  // 수 20:00 설원 보통 트라이: 나 · 설원B는 준비 완료(출발), 설원C는 준비 안 함. 지금(수 20:30) 전원 준비까지 끝난 상태.
+  const SN = { raidName: '비탄의 설원', difficulty: '보통', mode: '트라이' }
+  const mine = sched(NICK, 0, { 수: ['20:00'], 금: ['21:00'] }, { ...SN, id: 'sn-me', slotSignedAt: { '수|20:00': '2026-12-23T10:00:00+09:00' } })
+  const mineHalf = sched(NICK, 0, { 토: ['20:00'] }, { ...SN, id: 'sn-me-half', mode: '반숙이상' })
+  const mineHard = sched(NICK, 0, { 토: ['21:00'] }, { ...SN, id: 'sn-me-hard', difficulty: '어려움' })
+  const partner = sched('설원B', 1, { 수: ['20:00'], 금: ['21:00'] }, { ...SN, id: 'sn-b', slotSignedAt: { '수|20:00': '2026-12-23T10:01:00+09:00' } })
+  const stayed = sched('설원C', 2, { 수: ['20:00'], 금: ['21:00'] }, { ...SN, id: 'sn-c', slotSignedAt: { '수|20:00': '2026-12-23T10:02:00+09:00' } })
+  const run = { weekStart: '2026-12-23', day: '수', time: '20:00', ...SN, rallyCalledBy: NICK, rallyCalledAt: THIS_WEEK, rallyCheckins: [NICK, '설원B'], gatheredAt: THIS_WEEK, cleared: null, clearedBy: null }
+  const { page, context } = await open(LOCAL, {
+    schedules: [mine, mineHalf, mineHard, partner, stayed],
+    extraStorage: { 'raid-calendar-raid-runs-v1': JSON.stringify([run]) },
+  })
+  await login(page)
+  const row = page.locator('[id="day-raid-row-수-비탄의 설원 / 보통 / 트라이-20:00"]')
+  await row.locator('[aria-label="20:00 클리어 O"]').click()
+  check('설원 클리어: 확인 팝업에 신청이 빠진다는 안내', (await page.locator('.save-confirm-modal p').innerText()).includes('아직 시작하지 않은 비탄의 설원 보통 신청은 일정표에서 자동으로 빠져요'))
+  await page.locator('.save-confirm-modal .primary-button').click()
+  await page.waitForFunction(() => [...document.querySelectorAll('.toast-message')].some((t) => t.innerText.includes('일정표에서 뺐어요')))
+  check('설원 클리어: 빠진 사람 알림', (await toastText(page)).includes(`${NICK}, 설원B님의 남은 비탄의 설원 보통 신청을 일정표에서 뺐어요.`))
+  const saved = await page.evaluate(() => Object.fromEntries(JSON.parse(localStorage.getItem('raid-calendar-raid-schedules-v1'))
+    .map((e) => [`${e.nickname} ${e.difficulty} ${e.mode}`, Object.fromEntries(Object.entries(e.dayTimeSelection).filter(([, times]) => times.length))])))
+  check('설원 클리어: 클리어한 시간대만 남고 금요일 신청은 빠짐 (나 · 설원B)', [saved[`${NICK} 보통 트라이`], saved['설원B 보통 트라이']], [{ 수: ['20:00'] }, { 수: ['20:00'] }])
+  check('설원 클리어: 같은 난이도 다른 공략 방식(반숙이상)도 빠짐', saved[`${NICK} 보통 반숙이상`] ?? null, null)
+  check('설원 클리어: 다른 난이도(어려움)는 그대로', saved[`${NICK} 어려움 트라이`], { 토: ['21:00'] })
+  check('설원 클리어: 준비 안 한(출발 안 한) 설원C는 그대로', saved['설원C 보통 트라이'], { 수: ['20:00'], 금: ['21:00'] })
+  check('설원 클리어: 클리어한 시간대 줄은 그대로 보임', await row.count(), 1)
+  await context.close()
+}
+
 // ---------- PC는 기존 방식 유지 ----------
 {
   const { page, context } = await open(LOCAL, { schedules: [...crowd, sched(NICK, 0, { 토: ['22:00'] }, { id: 'mine' })], showGuide: true })

@@ -519,6 +519,32 @@ sentBase = await sentTotal()
 const muspelClear = await rows(`select public.member_set_raid_run_status('무스1','pw',$1::date,'목','23:00','무스펠','보통','트라이','cleared','O') r`, [weekStart])
 check('다른 레이드: 준비한 사람을 클리어 명단에', muspelClear[0].r.run.clear_log.map((e) => e.members), [['무스1']])
 check('다른 레이드: 클리어 알림은 그대로 1건', [await sentTotal(), (await lastEmbed()).title], [sentBase + 1, '🏆 클리어! | 무스펠 · 보통 · 트라이'])
+check('클리어하면 빠지는 레이드는 설원 · 무스펠만 (앱의 dropOnClear와 같음)', (await rows(`select public._raid_drop_on_clear('무스펠') a, public._raid_drop_on_clear('비탄의 설원') b, public._raid_drop_on_clear('에라쿠스 유적') c, public._raid_drop_on_clear('루드라 챌린지') d`))[0], { a: true, b: true, c: false, d: false })
+
+// ---------- 설원 · 무스펠: 클리어(O)하면 클리어한 사람의 같은 난이도 남은 신청이 빠진다 ----------
+// 지난 시간대(수 12:00)에서 클리어하고 미래 시간대(화 22:00 · 23:00)가 빠지는지 보므로, 수요일 12시 전이나 화요일 21시 이후에는 건너뛴다.
+const canCheckClearDrop = (await rows(`select (select public._current_week_start()) + interval '12 hours' <= now() and (select public._current_week_start()) + interval '6 days 21 hours' > now() as v`))[0].v
+if (!canCheckClearDrop) {
+  console.log('SKIP 설원 클리어 신청 정리: 수요일 12시 전이거나 화요일 21시 이후라 건너뜀')
+} else {
+  const SN = { raid: '비탄의 설원', difficulty: '보통' }
+  await save('설원1', selection(['수', '12:00'], ['화', '23:00']), SN)
+  await save('설원2', selection(['수', '12:00'], ['화', '23:00']), SN)
+  await save('설원3', selection(['화', '23:00']), SN)
+  await save('설원1', selection(['화', '22:00']), { raid: '비탄의 설원', difficulty: '어려움' })
+  const snRally = (nick, action) => rows(`select public.member_raid_rally($1,'pw',$2::date,'수','12:00','비탄의 설원','보통','트라이',$3) r`, [nick, weekStart, action])
+  await snRally('설원1', 'call')
+  await snRally('설원2', 'check')
+  const snSlots = async (nick, difficulty = '보통') => (await rows(`select day_time_selection s from public.raid_schedules where nickname=$1 and raid_name='비탄의 설원' and difficulty=$2`, [nick, difficulty]))[0]?.s ?? null
+  const snClear = (await rows(`select public.member_set_raid_run_status('설원1','pw',$1::date,'수','12:00','비탄의 설원','보통','트라이','cleared','O') r`, [weekStart]))[0].r
+  check('설원 클리어: 클리어한 사람을 알려 줌', [...snClear.dropped].sort(), ['설원1', '설원2'])
+  check('설원 클리어: 클리어한 시간대는 남고 아직 안 한 같은 난이도 시간은 빠짐', [await snSlots('설원1'), await snSlots('설원2')], [{ 수: ['12:00'] }, { 수: ['12:00'] }])
+  check('설원 클리어: 다른 난이도(어려움) 신청은 그대로', await snSlots('설원1', '어려움'), { 화: ['22:00'] })
+  check('설원 클리어: 클리어하지 않은 사람은 그대로', await snSlots('설원3'), { 화: ['23:00'] })
+  check('설원 클리어: 클리어 명단에 두 사람', snClear.run.clear_log[0].members, ['설원1', '설원2'])
+  const snAgain = (await rows(`select public.member_set_raid_run_status('설원1','pw',$1::date,'수','12:00','비탄의 설원','보통','트라이','cleared','X') r`, [weekStart]))[0].r
+  check('설원 클리어: 실패(X)는 빼지 않음', [snAgain.run.cleared, snAgain.dropped], ['X', []])
+}
 check('클리어 내부 함수는 외부에서 못 부름', (await rows(`select has_function_privilege('anon','public._raid_clear_add(uuid,text)','execute') a, has_function_privilege('anon','public._raid_entries_left(date,text,text)','execute') b, has_function_privilege('anon','public.member_raid_clear_count(text,text,date,text,text,text,text,text,text,integer,integer)','execute') c, has_function_privilege('anon','public._raid_party_roster(date,text,text,text,text,text,integer)','execute') d`))[0], { a: false, b: false, c: true, d: false })
 
 // ---------- 0/5가 되면 아직 시작하지 않은 에라쿠스 신청을 일정표에서 뺀다 ----------

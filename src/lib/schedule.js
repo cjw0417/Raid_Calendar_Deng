@@ -10,12 +10,15 @@ export const raidOptions = [
     id: 'muspel',
     label: '무스펠',
     difficulties: difficultyOptions,
+    // 클리어(O)하면 클리어한 사람의 이번 주 같은 난이도 신청 중 아직 시작하지 않은 시간을 뺀다. (DB의 _raid_drop_on_clear와 같아야 한다)
+    dropOnClear: true,
     modes: ['보통(트라이)', '어려움(트라이)', '보통(반숙이상)', '어려움(반숙이상)'],
   },
   {
     id: 'snow',
     label: '비탄의 설원',
     difficulties: difficultyOptions,
+    dropOnClear: true,
     modes: ['보통(트라이)', '어려움(트라이)', '보통(반숙이상)', '어려움(반숙이상)'],
   },
   {
@@ -53,6 +56,11 @@ export function getRaidDifficulties(raidLabel) {
 // 일주일 입장 횟수 제한. 0이면 제한 없음.
 export function getRaidWeeklyLimit(raidLabel) {
   return raidOptions.find((raid) => raid.label === raidLabel)?.weeklyLimit ?? 0
+}
+
+// 클리어(O)하면 클리어한 사람의 같은 난이도 남은 신청을 빼는 레이드인지 (설원 · 무스펠)
+export function isDropOnClearRaid(raidLabel) {
+  return Boolean(raidOptions.find((raid) => raid.label === raidLabel)?.dropOnClear)
 }
 
 // 입장 조건 전투력 (k 단위). 0이면 조건 없음.
@@ -966,23 +974,31 @@ export function isSavedThisWeek(record, weekStartTime) {
   return Number.isNaN(savedTime) || savedTime >= weekStartTime
 }
 
-// 이번 주 횟수를 다 쓴 캐릭터의 아직 시작하지 않은 신청 시간을 뺀다. (DB의 _raid_drop_exhausted_slots와 같은 기준)
-// 그 레이드의 모든 난이도 · 공략 방식이 대상이고, 이미 시작한 시간대는 남기되 cleared({ difficulty, mode, day, time }, 지금 클리어한 시간대)는 뺀다.
-// 남은 시간이 없는 신청은 목록에서 지운다. 반환값: { entries, removed(뺀 시간대 수) }
-export function dropExhaustedSlots(entries, { raidName, nickname, weekStartTime, now = new Date(), cleared = null }) {
+// 클리어한 캐릭터의 아직 시작하지 않은 신청 시간을 뺀다. (DB의 _raid_drop_slots와 같은 기준)
+//   - 에라쿠스(횟수를 다 씀): 그 레이드의 모든 난이도 · 공략 방식. 이미 시작한 시간대는 남기되 cleared(지금 클리어한 시간대)는 뺀다.
+//   - 설원 · 무스펠(클리어하면 빠짐): difficulty를 주면 그 난이도만. keepCleared면 cleared 시간대는 시작 전이어도 남긴다.
+//     (클리어한 칸에서 빠지면 2공대 사람이 1공대로 올라와 클리어 기록과 섞이기 때문)
+// cleared: { difficulty, mode, day, time }. 남은 시간이 없는 신청은 목록에서 지운다. 반환값: { entries, removed(뺀 시간대 수) }
+export function dropExhaustedSlots(entries, { raidName, nickname, weekStartTime, now = new Date(), cleared = null, difficulty = null, keepCleared = false }) {
   const weekDates = getWeekDates(weekStartTime)
   let removed = 0
   const next = []
 
   entries.forEach((entry) => {
-    if (entry.nickname !== nickname || entry.raidName !== raidName || entry.attendance !== '참' || !isSavedThisWeek(entry, weekStartTime)) {
+    if (
+      entry.nickname !== nickname || entry.raidName !== raidName || (difficulty && entry.difficulty !== difficulty)
+      || entry.attendance !== '참' || !isSavedThisWeek(entry, weekStartTime)
+    ) {
       next.push(entry)
       return
     }
 
+    const isClearedSlot = (day, time) => Boolean(cleared)
+      && entry.difficulty === cleared.difficulty && entry.mode === cleared.mode && day === cleared.day && time === cleared.time
     const isKept = (day, time) => (
-      getSlotStartDate(weekDates, day, time).getTime() <= now.getTime()
-      && !(cleared && entry.difficulty === cleared.difficulty && entry.mode === cleared.mode && day === cleared.day && time === cleared.time)
+      keepCleared
+        ? isClearedSlot(day, time) || getSlotStartDate(weekDates, day, time).getTime() <= now.getTime()
+        : getSlotStartDate(weekDates, day, time).getTime() <= now.getTime() && !isClearedSlot(day, time)
     )
     const selection = normalizeDayTimeSelection(entry.dayTimeSelection)
     const kept = Object.fromEntries(weekdayNames.map((day) => [day, selection[day].filter((time) => isKept(day, time))]))

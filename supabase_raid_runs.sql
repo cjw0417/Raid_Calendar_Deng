@@ -21,6 +21,8 @@
 --   - 클리어는 전원 준비 뒤에만 정할 수 있다.
 --   - 횟수 제한 레이드(에라쿠스 유적 주 5회)는 한 번 출발해 여러 번 클리어할 수 있다. 누를 때마다 출발한 사람이 1회씩 차감되고,
 --     누군가 마지막 1회를 써서 0회가 되는 클리어에서만 디스코드로 알린다. (clear_log에 그때 차감된 사람을 남긴다)
+--   - 비탄의 설원 · 무스펠은 클리어(O)하면 클리어한 사람의 이번 주 같은 난이도 신청 중 아직 시작하지 않은 시간이 빠진다.
+--     (클리어한 시간대는 남긴다. 빈자리는 대기 1번이 올라오고 알린다)
 --   - 준비 확인 알림은 시간대마다 두 번까지 보낸다. (인원이 늘었을 때 "다시 알림"으로 한 번 더,
 --     또는 취소했다가 다시 호출할 때) 전원 준비 / 클리어 알림은 시간대마다 한 번씩만 보낸다. (에라쿠스 클리어는 위 기준)
 --     웹후크 주소가 비어 있으면 보내지 않는다.
@@ -752,18 +754,34 @@ $$;
 
 revoke execute on function public._raid_entries_left(date, text, text) from public, anon, authenticated;
 
--- 이번 주 횟수를 다 쓴(0회 남은) 캐릭터의 아직 시작하지 않은 신청 시간을 일정표에서 뺀다. 그 레이드의 모든 난이도 · 공략 방식이 대상이다.
--- 이미 시작한 시간대는 남기되, 지금 클리어한 시간대(p_cleared_*)는 시작했어도 뺀다. 남은 시간이 없으면 신청 한 건을 지운다.
+-- 클리어(O)하면 클리어한 사람의 이번 주 같은 난이도 신청 중 아직 시작하지 않은 시간을 빼는 레이드. (앱의 raidOptions.dropOnClear와 같아야 한다)
+create or replace function public._raid_drop_on_clear(p_raid_name text)
+returns boolean
+language sql
+immutable
+set search_path = public, extensions
+as $$
+  select p_raid_name in ('무스펠', '비탄의 설원');
+$$;
+
+revoke execute on function public._raid_drop_on_clear(text) from public, anon, authenticated;
+
+-- 한 캐릭터의 이번 주 신청에서 아직 시작하지 않은 시간을 일정표에서 뺀다. 남은 시간이 없으면 신청 한 건을 지운다.
+--   p_difficulty: 그 난이도만 뺀다. null이면 그 레이드의 모든 난이도. (공략 방식은 늘 모두)
+--   p_slot_*: 지금 클리어한 시간대. p_drop_slot이 true면 시작했어도 빼고(에라쿠스 0회),
+--             false면 시작 전이어도 남긴다(설원 · 무스펠. 빠지면 2공대 사람이 1공대로 올라와 클리어 기록과 섞인다).
 -- 빠진 자리는 raid_schedules 트리거(_after_raid_slot_removed)가 대기 승격 알림까지 처리한다.
--- 반환값: 뺀 시간대 수. 횟수가 남았거나 이번 주가 아니면 0.
-create or replace function public._raid_drop_exhausted_slots(
+-- 반환값: 뺀 시간대 수. 이번 주가 아니면 0.
+create or replace function public._raid_drop_slots(
   p_week_start date,
   p_raid_name text,
+  p_difficulty text,
   p_nickname text,
-  p_cleared_difficulty text default null,
-  p_cleared_mode text default null,
-  p_cleared_day text default null,
-  p_cleared_time text default null
+  p_slot_difficulty text,
+  p_slot_mode text,
+  p_slot_day text,
+  p_slot_time text,
+  p_drop_slot boolean
 )
 returns integer
 language plpgsql
@@ -776,9 +794,7 @@ declare
   row_removed integer;
   removed_count integer := 0;
 begin
-  if public._raid_weekly_limit(p_raid_name) = 0
-     or p_week_start is distinct from (public._current_week_start() at time zone 'Asia/Seoul')::date
-     or coalesce(public._raid_entries_left(p_week_start, p_raid_name, p_nickname), 1) > 0 then
+  if p_week_start is distinct from (public._current_week_start() at time zone 'Asia/Seoul')::date then
     return 0;
   end if;
 
@@ -787,6 +803,7 @@ begin
     from public.raid_schedules s
     where s.nickname = p_nickname
       and s.raid_name = p_raid_name
+      and (p_difficulty is null or s.difficulty = p_difficulty)
       and s.attendance = '참'
       and s.updated_at >= public._current_week_start()
     for update
@@ -804,9 +821,13 @@ begin
     keep as (
       select *
       from slots
-      where (slot_start is null or slot_start <= now())
-        and not (schedule_row.difficulty is not distinct from p_cleared_difficulty and schedule_row.mode is not distinct from p_cleared_mode
-                 and slot_day is not distinct from p_cleared_day and slot_time is not distinct from p_cleared_time)
+      where case
+        when p_slot_day is not null
+             and schedule_row.difficulty is not distinct from p_slot_difficulty and schedule_row.mode is not distinct from p_slot_mode
+             and slot_day = p_slot_day and slot_time is not distinct from p_slot_time
+          then not p_drop_slot
+        else slot_start is null or slot_start <= now()
+      end
     )
     select
       (select count(*) from slots) - (select count(*) from keep),
@@ -841,6 +862,38 @@ begin
   end loop;
 
   return removed_count;
+end;
+$$;
+
+revoke execute on function public._raid_drop_slots(date, text, text, text, text, text, text, text, boolean) from public, anon, authenticated;
+
+-- 이번 주 횟수를 다 쓴(0회 남은) 캐릭터의 아직 시작하지 않은 신청 시간을 일정표에서 뺀다. 그 레이드의 모든 난이도 · 공략 방식이 대상이다.
+-- 이미 시작한 시간대는 남기되, 지금 클리어한 시간대(p_cleared_*)는 시작했어도 뺀다. 남은 시간이 없으면 신청 한 건을 지운다.
+-- 반환값: 뺀 시간대 수. 횟수가 남았거나 이번 주가 아니면 0.
+create or replace function public._raid_drop_exhausted_slots(
+  p_week_start date,
+  p_raid_name text,
+  p_nickname text,
+  p_cleared_difficulty text default null,
+  p_cleared_mode text default null,
+  p_cleared_day text default null,
+  p_cleared_time text default null
+)
+returns integer
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+begin
+  if public._raid_weekly_limit(p_raid_name) = 0
+     or coalesce(public._raid_entries_left(p_week_start, p_raid_name, p_nickname), 1) > 0 then
+    return 0;
+  end if;
+
+  return public._raid_drop_slots(
+    p_week_start, p_raid_name, null, p_nickname,
+    p_cleared_difficulty, p_cleared_mode, p_cleared_day, p_cleared_time, true
+  );
 end;
 $$;
 
@@ -1104,6 +1157,8 @@ declare
   members_text text;
   payload jsonb;
   notified boolean := false;
+  member_name text;
+  dropped text[] := '{}';
 begin
   verify_result := public._verify_member_password(nickname_value, p_password, false);
 
@@ -1230,7 +1285,19 @@ begin
     end if;
   end if;
 
-  return jsonb_build_object('run', to_jsonb(run_row), 'notified', notified);
+  -- 설원 · 무스펠: 클리어(O)한 사람은 이번 주 같은 난이도 신청 중 아직 시작하지 않은 시간을 일정표에서 뺀다.
+  -- 클리어한 이 시간대는 남긴다. 알림을 보낸 뒤에 빼서 알림의 참여 인원이 그대로다. 되돌려도 뺀 신청은 다시 들어가지 않는다.
+  if p_value = 'O' and previous_value is distinct from 'O' and public._raid_drop_on_clear(p_raid_name) then
+    for member_name in
+      select jsonb_array_elements_text(coalesce(run_row.clear_log -> -1 -> 'members', '[]'::jsonb))
+    loop
+      if public._raid_drop_slots(p_week_start, p_raid_name, p_difficulty, member_name, p_difficulty, p_mode, p_day, p_time, false) > 0 then
+        dropped := dropped || member_name;
+      end if;
+    end loop;
+  end if;
+
+  return jsonb_build_object('run', to_jsonb(run_row), 'notified', notified, 'dropped', to_jsonb(dropped));
 end;
 $$;
 
