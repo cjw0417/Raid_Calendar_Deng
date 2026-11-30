@@ -6442,3 +6442,83 @@ input::placeholder {
   padding: 6px 14px;
   font-size: 0.78rem;
 }
+
+/* ---------- 일정 위반 (이번 주, 기록 · 표시만) ---------- */
+.violation-badge {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  margin-left: 4px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: rgba(255, 107, 107, 0.18);
+  border: 1px solid rgba(255, 107, 107, 0.45);
+  color: #ffb3b3;
+  font-size: 0.56rem;
+  font-weight: 800;
+  line-height: 1.5;
+  vertical-align: middle;
+}
+
+.slot-changed .is-late-change {
+  color: #ffb3b3;
+}
+
+.violation-list {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.violation-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  background: rgba(255, 107, 107, 0.06);
+  border: 1px solid rgba(255, 107, 107, 0.22);
+  font-size: 0.78rem;
+}
+
+.violation-type {
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 0.66rem;
+  font-weight: 800;
+  background: rgba(255, 107, 107, 0.18);
+  color: #ffb3b3;
+}
+
+.violation-type.is-late_change {
+  background: rgba(255, 210, 122, 0.16);
+  color: #ffd27a;
+}
+
+.violation-slot {
+  color: var(--text-muted);
+}
+
+.violation-summary {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line-faint);
+}
+
+.violation-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  margin: 0 0 8px;
+  font-size: 0.9rem;
+}
+
+.violation-head small {
+  color: var(--text-muted);
+  font-size: 0.7rem;
+  font-weight: 600;
+}

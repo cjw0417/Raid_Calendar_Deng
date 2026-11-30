@@ -1497,10 +1497,12 @@ for (const device of ['pc', 'mobile']) {
   }))
   const slotOf = (nickname, day, status) => ({ weekStart: '2026-12-02', day, time: '21:00', raidName: '무스펠', difficulty: '보통', mode: '트라이', nickname, status })
   const statuses = [slotOf('확정A', '일', 'confirmed'), slotOf('확정B', '일', 'confirmed'), slotOf('변경D', '일', 'changed')]
+  // 어제(목) 21:00 파티가 출발할 때 미확정C가 출발 명단에 없었다 (미확정 노쇼)
+  const thuRun = { weekStart: '2026-12-02', day: '목', time: '21:00', raidName: '무스펠', difficulty: '보통', mode: '트라이', party: 1, rallyCalledBy: '확정A', rallyCalledAt: WEEK, rallyCheckins: ['확정A'], gatheredAt: WEEK, cleared: null, clearedBy: null, noShows: ['미확정C'] }
   const { page, context } = await open(LOCAL, {
     now: '2026-12-04T15:00:00+09:00',
     schedules: [mine, ...others],
-    extraStorage: { 'raid-calendar-slot-status-v1': JSON.stringify(statuses) },
+    extraStorage: { 'raid-calendar-slot-status-v1': JSON.stringify(statuses), 'raid-calendar-raid-runs-v1': JSON.stringify([thuRun]) },
   })
   await login(page)
   const pendingItems = () => page.locator('.confirm-needed-item .confirm-needed-slot').allInnerTexts().then((list) => list.map((text) => text.replace(/\s+/g, ' ')))
@@ -1535,6 +1537,29 @@ for (const device of ['pc', 'mobile']) {
   await page.locator('.toast-action', { hasText: '되돌리기' }).click()
   await page.waitForFunction(() => [...document.querySelectorAll('.toast-message')].some((t) => t.innerText.includes('일정 변경을 되돌렸어요')))
   check('일정 변경 되돌리기: 신청이 다시 들어가고 줄에서 빠짐', [(await mySel())['일'], await page.locator('[id="calendar-slot-일-22:00"] .slot-changed').count()], [['21:00', '22:00'], 0])
+
+  // 마감 뒤(금 22:00은 목 24:00 마감) 새로 신청하면 자동 확정
+  check('미확정 노쇼: 이름 옆에 위반 표시', await sunCell.locator('.time-member-pill', { hasText: '미확정C' }).locator('.violation-badge').innerText(), '위반 1')
+  await page.locator('[aria-label="금요일 22:00"]').click()
+  await page.locator('.member-actions .primary-button').click()
+  await page.waitForFunction(() => [...document.querySelectorAll('.toast')].some((el) => el.innerText.includes('저장했어요')))
+  check('마감 뒤 신청은 자동 확정', await page.evaluate((nick) => JSON.parse(localStorage.getItem('raid-calendar-slot-status-v1')).some((s) => s.nickname === nick && s.day === '금' && s.time === '22:00' && s.status === 'confirmed'), NICK), true)
+  await pcTab(page, '이번 주')
+  const fri22Row = page.locator('[id="day-raid-row-금-무스펠 / 보통 / 트라이-22:00"]')
+  check('자동 확정: 내 시간 줄에 확정됨 · 일정 변경만', [await fri22Row.locator('.slot-confirm-state').innerText(), await fri22Row.locator('.slot-confirm-bar button').allInnerTexts()], ['✓ 참여 확정', ['일정 변경']])
+  await fri22Row.locator('.slot-change-button').click()
+  check('확정 후 마감 뒤 일정 변경: 위반 경고 팝업', (await page.locator('.late-change-modal h3').innerText()), '확정을 바꾸면 위반으로 남아요')
+  await page.locator('.late-change-modal').screenshot({ path: join(out, 'pc-late-change.png') })
+  await page.locator('.late-change-modal button', { hasText: '일정 변경' }).click()
+  await page.waitForFunction(() => [...document.querySelectorAll('.toast-message')].some((t) => t.innerText.includes('빠졌어요')))
+  check('확정 후 일정 변경: 위반으로 저장', await page.evaluate((nick) => JSON.parse(localStorage.getItem('raid-calendar-slot-status-v1')).some((s) => s.nickname === nick && s.day === '금' && s.time === '22:00' && s.status === 'changed' && s.lateChange), NICK), true)
+  check('확정 후 일정 변경: 내 이름에도 위반 표시', await sunRow.locator('.day-raid-member', { hasText: NICK }).locator('.violation-badge').innerText(), '위반 1')
+  await pcTab(page, '클리어')
+  check('이번 주 일정 위반 목록', (await page.locator('.violation-list li').allInnerTexts()).map((text) => text.replace(/\s+/g, ' ')), [
+    '미확정C 미확정 노쇼 목요일 21:00 · 무스펠 보통 · 트라이',
+    `${NICK} 확정 후 일정 변경 금요일 22:00 · 무스펠 보통 · 트라이`,
+  ])
+  await page.locator('.violation-summary').screenshot({ path: join(out, 'pc-violations.png') })
   await context.close()
 
   // 초기화 직후(수 · 목 레이드): 수 00:00부터 시작 2시간 전까지

@@ -755,9 +755,45 @@ check('일정 변경: 그 시간대 신청자에서 빠짐', (await rows(`select
 statusResult = await slotStatus('확정3', 'change')
 check('일정 변경: 남은 시간이 없으면 신청을 지움', [statusResult.deleted, statusResult.schedule, (await rows(`select count(*)::int c from public.raid_schedules where nickname='확정3'`))[0].c], [true, null, 0])
 await save('확정2', selection(['금', '20:00'], ['토', '20:00']), HARD)
-check('다시 신청하면 일정 변경 표시가 지워짐', await statusOf('확정2'), null)
+check('다시 신청하면 일정 변경 표시가 지워짐 (마감 뒤라 자동 확정)', await statusOf('확정2'), 'confirmed')
 await setConfirmWindow('-10 hours', '-5 hours', '-1 hour')
 check('시작한 뒤에는 일정 변경 불가', (await slotStatus('확정2', 'change')).error, 'already_started')
+
+// 마감 뒤 신청은 자동 확정, 확정해 놓고 마감 뒤에 바꾸면 일정 위반
+const lateChangeOf = async (nick) => (await rows(
+  `select late_change from public.raid_slot_status where week_start=$1::date and day='금' and time='20:00' and raid_name='무스펠' and difficulty='어려움' and nickname=$2`,
+  [weekStart, nick],
+))[0]?.late_change ?? null
+await setConfirmWindow('-1 hour', '3 hours', '7 hours')
+await save('미리신청', selection(['금', '20:00']), HARD)
+check('마감 전 신청은 자동 확정 안 됨', await statusOf('미리신청'), null)
+await setConfirmWindow('-10 hours', '-1 hour', '3 hours')
+await save('늦은신청', selection(['금', '20:00']), HARD)
+check('마감 뒤 신청은 자동 확정', await statusOf('늦은신청'), 'confirmed')
+await slotStatus('늦은신청', 'change')
+check('확정해 놓고 마감 뒤 일정 변경 = 위반', [await statusOf('늦은신청'), await lateChangeOf('늦은신청')], ['changed', true])
+await slotStatus('미리신청', 'change')
+check('확정 안 한 사람의 일정 변경은 위반 아님', [await statusOf('미리신청'), await lateChangeOf('미리신청')], ['changed', false])
+await setConfirmWindow('-1 hour', '3 hours', '7 hours')
+await save('마감전변경', selection(['금', '20:00']), HARD)
+await slotStatus('마감전변경', 'confirm')
+await slotStatus('마감전변경', 'change')
+check('마감 전에 확정을 바꾸는 것은 위반 아님', await lateChangeOf('마감전변경'), false)
+
+// 미확정 노쇼: 출발할 때 파티 정원에 있었는데 확정도 안 했고 출발 명단에도 없는 사람
+for (const nick of ['노쇼A', '노쇼B', '노쇼C']) await save(nick, selection(['화', '12:00']))
+await rows(`select public.member_set_slot_status('노쇼B','pw',$1::date,'화','12:00','무스펠','보통','트라이','confirm')`, [weekStart])
+const noShowsOf = async () => (await rows(`select no_shows from public.raid_runs where week_start=$1::date and day='화' and time='12:00' and raid_name='무스펠' and difficulty='보통' and party=1`, [weekStart]))[0].no_shows
+await rally('노쇼A', 'call', '화', '12:00')
+check('출발 전에는 노쇼 없음', await noShowsOf(), [])
+await rally('노쇼A', 'start', '화', '12:00')
+check('이 인원으로 시작: 확정한 노쇼B는 빼고 미확정 노쇼C만', await noShowsOf(), ['노쇼C'])
+await rallyParty('노쇼A', 'members', 1, ['노쇼A', '노쇼C'], '화', '12:00')
+check('출발 인원에 넣으면 노쇼에서 빠짐', await noShowsOf(), [])
+await rallyParty('노쇼A', 'members', 1, ['노쇼A'], '화', '12:00')
+check('출발 인원에서 다시 빼면 노쇼로 돌아옴', await noShowsOf(), ['노쇼C'])
+await rally('노쇼A', 'cancel', '화', '12:00')
+check('준비 확인을 취소하면 노쇼 기록도 비움', await noShowsOf(), [])
 await db.exec(read('supabase_slot_status.sql'))
 check('확정 함수는 누구나, 내부 함수는 못 부름', (await rows(`select has_function_privilege('anon','public.member_set_slot_status(text,text,date,text,text,text,text,text,text)','execute') a, has_function_privilege('anon','public._slot_confirm_times(date,text,text)','execute') b, has_table_privilege('anon','public.raid_slot_status','insert') c`))[0], { a: true, b: false, c: false })
 

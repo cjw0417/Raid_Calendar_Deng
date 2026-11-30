@@ -330,6 +330,8 @@ export function normalizeSlotStatus(entry) {
     mode: entry.mode,
     nickname: entry.nickname,
     status: entry.status,
+    // 확정해 놓고 마감 뒤에 일정 변경했는지 (일정 위반)
+    lateChange: Boolean(entry.late_change ?? entry.lateChange),
     updatedAt: entry.updated_at ?? entry.updatedAt ?? null,
   }
 }
@@ -345,11 +347,11 @@ export function replaceSlotStatuses(list, slot, statuses) {
   return [...list.filter((entry) => getSlotLayoutKey(entry) !== slotKey), ...statuses]
 }
 
-// 한 사람의 상태를 바꾼다. status가 null이면 지운다.
-export function setSlotStatusEntry(list, slot, nickname, status) {
+// 한 사람의 상태를 바꾼다. status가 null이면 지운다. lateChange: 확정 후 마감 뒤 일정 변경(위반)인지
+export function setSlotStatusEntry(list, slot, nickname, status, lateChange = false) {
   const key = getSlotStatusKey({ ...slot, nickname })
   const rest = list.filter((entry) => getSlotStatusKey(entry) !== key)
-  return status ? [...rest, { ...slot, nickname, status, updatedAt: new Date().toISOString() }] : rest
+  return status ? [...rest, { ...slot, nickname, status, lateChange, updatedAt: new Date().toISOString() }] : rest
 }
 
 const SLOT_STATUS_STORAGE_KEY = 'raid-calendar-slot-status-v1'
@@ -1300,6 +1302,8 @@ export function normalizeRaidRun(entry) {
     clearFinished: entry.clear_finished ?? entry.clearFinished ?? [],
     // 이 시간대에서 0회가 되어 신청이 자동으로 빠진 사람 (신청이 없어도 출발한 사람으로 본다)
     clearDropped: entry.clear_dropped ?? entry.clearDropped ?? [],
+    // 미확정 노쇼: 출발할 때 이 파티 정원에 있었는데 확정도 안 했고 출발 명단에도 없는 사람 (supabase_slot_status.sql)
+    noShows: entry.no_shows ?? entry.noShows ?? [],
     // 준비 확인 알림을 보낸 횟수 (시간대마다 최대 2번). 클리어 알림은 한 번만 보낸다.
     rallyNotifyCount: entry.rally_notify_count ?? entry.rallyNotifyCount ?? (entry.rally_notified_at ? 1 : 0),
     clearedNotified: Boolean(entry.cleared_notified_at ?? entry.clearedNotified),

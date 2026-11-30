@@ -266,6 +266,8 @@ function App() {
   // 오픈 전 레이드(루드라 챌린지)를 고르거나 바로 신청할 때 띄우는 '그럼에도 신청하시겠습니까?' 확인 팝업
   // { raid, onConfirm }: '신청하기'를 누르면 onConfirm을 부른다.
   const [preOpenConfirm, setPreOpenConfirm] = useState(null)
+  // 확정해 놓고 마감 뒤에 일정 변경할 때(일정 위반) 띄우는 확인 팝업 { slot }
+  const [lateChangeConfirm, setLateChangeConfirm] = useState(null)
   // 요일별 신청 현황에서 내가 신청한 시간대만 보기 (이 브라우저에 기억)
   const [showOnlyMine, setShowOnlyMine] = useState(() => {
     try {
@@ -1329,6 +1331,46 @@ function App() {
     [slotStatuses, weekStartKey],
   )
 
+  // 이번 주 일정 위반 (기록 · 표시만, 수요일 초기화 때 사라진다)
+  //   noshow: 미확정 노쇼 (출발할 때 정원에 있었는데 확정도 안 했고 출발 명단에도 없음)
+  //   late_change: 확정해 놓고 마감 뒤에 일정 변경
+  const weeklyViolations = useMemo(() => {
+    const slotOrder = (slot) => weekdayNames.indexOf(slot.day) * 100 + timeSlots.indexOf(slot.time)
+    return [
+      ...raidRuns
+        .filter((run) => run.weekStart === weekStartKey)
+        .flatMap((run) => (run.noShows ?? []).map((nickname) => ({ nickname, type: 'noshow', slot: run }))),
+      ...slotStatuses
+        .filter((entry) => entry.weekStart === weekStartKey && entry.status === 'changed' && entry.lateChange)
+        .map((entry) => ({ nickname: entry.nickname, type: 'late_change', slot: entry })),
+    ].sort((a, b) => slotOrder(a.slot) - slotOrder(b.slot) || a.nickname.localeCompare(b.nickname))
+  }, [raidRuns, slotStatuses, weekStartKey])
+
+  const violationsByNickname = useMemo(() => {
+    const map = new Map()
+    weeklyViolations.forEach((item) => map.set(item.nickname, [...(map.get(item.nickname) ?? []), item]))
+    return map
+  }, [weeklyViolations])
+
+  // 이름 옆 '위반 n' 표시 (이번 주에 위반이 있을 때만)
+  const renderViolationBadge = (nickname) => {
+    const items = violationsByNickname.get(nickname) ?? []
+
+    if (items.length === 0) {
+      return null
+    }
+
+    const noShows = items.filter((item) => item.type === 'noshow').length
+    const lateChanges = items.length - noShows
+    const detail = [noShows > 0 && `미확정 노쇼 ${noShows}회`, lateChanges > 0 && `확정 후 일정 변경 ${lateChanges}회`].filter(Boolean).join(' · ')
+
+    return (
+      <span className="violation-badge" title={`이번 주 일정 위반: ${detail}`} aria-label={`이번 주 일정 위반 ${items.length}회`}>
+        위반 {items.length}
+      </span>
+    )
+  }
+
   // 그 시간대의 참여 확정 단계: 'before' | 'open' | 'closed' | 'started'.
   // 지난주 시간대와 오픈 전 레이드(루드라 미리 신청, 다음 주 시간)는 확정을 받지 않아 null이다.
   const getSlotConfirmPhase = (slot) => {
@@ -1347,13 +1389,13 @@ function App() {
     slotStatusByKey.get(getSlotStatusKey({ ...slot, weekStart: weekStartKey, nickname })) ?? null
   )
 
-  // 그 시간대에서 일정 변경한 사람. 다시 신청한 사람(people에 있는 사람)은 뺀다.
-  const getChangedNicknames = (slot, people) => {
+  // 그 시간대에서 일정 변경한 사람 [{ nickname, lateChange }]. 다시 신청한 사람(people에 있는 사람)은 뺀다.
+  const getChangedEntries = (slot, people) => {
     const slotKey = getSlotLayoutKey({ ...slot, weekStart: weekStartKey })
     const voters = new Set(people.map((person) => person.nickname))
     return slotStatuses
       .filter((entry) => entry.weekStart === weekStartKey && entry.status === 'changed' && getSlotLayoutKey(entry) === slotKey && !voters.has(entry.nickname))
-      .map((entry) => entry.nickname)
+      .map((entry) => ({ nickname: entry.nickname, lateChange: entry.lateChange }))
   }
 
   // 그 시간대(이번 주)의 공대 · A/B · 대기 배치. 직접 배치가 있으면 반영한다. (DB의 _raid_slot_assignment와 같은 기준)
@@ -1900,6 +1942,8 @@ function App() {
       setUpcomingRaidNotice(null)
     } else if (preOpenConfirm) {
       setPreOpenConfirm(null)
+    } else if (lateChangeConfirm) {
+      setLateChangeConfirm(null)
     } else if (guideOpen) {
       closeGuide()
     } else if (memberDetail) {
@@ -1937,7 +1981,7 @@ function App() {
 
   // 모바일 뒤로 가기: 팝업이 열려 있으면 닫고, 아니면 이전 탭으로 돌아간다. 처음 탭에서 누르면 그때 앱을 벗어난다.
   const openPopupCount = [
-    upcomingRaidNotice, preOpenConfirm, guideOpen, memberDetail, pendingRunStatus, clearAllConfirmOpen, restoreConfirmOpen, altManagerOpen, passwordChangeOpen, mobileMenuOpen,
+    upcomingRaidNotice, preOpenConfirm, lateChangeConfirm, guideOpen, memberDetail, pendingRunStatus, clearAllConfirmOpen, restoreConfirmOpen, altManagerOpen, passwordChangeOpen, mobileMenuOpen,
   ].filter(Boolean).length
 
   useEffect(() => {
@@ -2360,7 +2404,27 @@ function App() {
   // 스케줄 한 건(캐릭터 · 레이드 조합)을 저장하고 화면에 반영한다. 성공하면 true, 실패하면 알림을 띄우고 false.
   // info: 참여 여부 · 직업 · 전투력 · 리딩, target: 레이드 · 난이도 · 공략 방식
   // restoredSignedAt: 되돌리기일 때 뺄 때의 신청 시각. 로컬 모드에서만 쓴다. (DB는 raid_slot_removed로 같은 일을 한다)
+  // 확정 마감 뒤(시작 전)에 새로 넣은 시간은 자동으로 확정한다. (DB의 _sync_raid_slot_status 트리거와 같은 기준. 화면에도 바로 보이게 한다)
   const persistSchedule = async (nickname, info, target, dayTimeSelection, restoredSignedAt = null) => {
+    const previous = raidSchedules.find((entry) => entry.nickname === nickname && getScheduleKey(entry) === getScheduleKey(target))
+    const before = new Set(previous?.attendance === '참' ? getDayTimePairs(previous.dayTimeSelection).map(([day, time]) => `${day}|${time}`) : [])
+    const saved = await persistScheduleEntry(nickname, info, target, dayTimeSelection, restoredSignedAt)
+
+    if (saved && info.attendance === '참') {
+      const lateSlots = getDayTimePairs(normalizeDayTimeSelection(dayTimeSelection))
+        .filter(([day, time]) => !before.has(`${day}|${time}`))
+        .map(([day, time]) => ({ weekStart: weekStartKey, day, time, raidName: target.raidName, difficulty: target.difficulty, mode: target.mode }))
+        .filter((slot) => getSlotConfirmPhase(slot) === 'closed')
+
+      if (lateSlots.length > 0) {
+        setSlotStatuses((prev) => lateSlots.reduce((list, slot) => setSlotStatusEntry(list, slot, nickname, 'confirmed'), prev))
+      }
+    }
+
+    return saved
+  }
+
+  const persistScheduleEntry = async (nickname, info, target, dayTimeSelection, restoredSignedAt = null) => {
     const selection = normalizeDayTimeSelection(dayTimeSelection)
     const days = getSelectedDayList(selection)
     const times = getCombinedTimes(selection)
@@ -3274,7 +3338,9 @@ function App() {
         return
       }
 
-      setSlotStatuses((prev) => setSlotStatusEntry(prev, run, nickname, action === 'confirm' ? 'confirmed' : action === 'change' ? 'changed' : null))
+      // 확정해 놓고 마감 뒤에 바꾸면 일정 위반으로 남긴다.
+      const isLateChange = action === 'change' && phase === 'closed' && getMemberSlotStatus(run, nickname) === 'confirmed'
+      setSlotStatuses((prev) => setSlotStatusEntry(prev, run, nickname, action === 'confirm' ? 'confirmed' : action === 'change' ? 'changed' : null, isLateChange))
 
       if (action === 'change') {
         setRaidSchedules((prev) => replaceEntry(prev, remaining && { ...remaining, updatedAt: new Date().toISOString() }))
@@ -3308,6 +3374,16 @@ function App() {
     }
   }
 
+  // 일정 변경 버튼: 확정해 놓고 마감 뒤에 바꾸면 일정 위반으로 남으니 한 번 확인한다.
+  const requestSlotChange = (slot, myNickname) => {
+    if (getSlotConfirmPhase(slot) === 'closed' && getMemberSlotStatus(slot, myNickname) === 'confirmed') {
+      setLateChangeConfirm({ slot })
+      return
+    }
+
+    applySlotStatus(slot, 'change')
+  }
+
   // 시간대 머리의 확정 인원 (정원에 든 사람 중 참여 확정한 사람)
   const renderConfirmCount = (slot, arrangement) => {
     if (!isConfirmMarkPhase(getSlotConfirmPhase(slot))) {
@@ -3326,12 +3402,16 @@ function App() {
 
   // 그 시간대에서 일정 변경한 사람 줄
   const renderChangedLine = (slot, people) => {
-    const changed = getChangedNicknames(slot, people)
+    const changed = getChangedEntries(slot, people)
 
     return changed.length > 0 ? (
       <div className="slot-changed" title="다른 시간에 가기로 해서 이 시간 신청에서 빠진 사람">
         <span className="slot-changed-label">일정 변경 {changed.length}명</span>{' '}
-        {changed.join(', ')}
+        {changed.map(({ nickname, lateChange }, index) => (
+          <span key={nickname} className={lateChange ? 'is-late-change' : undefined} title={lateChange ? '확정해 놓고 마감 뒤에 바꿈 (일정 위반)' : undefined}>
+            {index > 0 && ', '}{nickname}{lateChange && ' (마감 후)'}
+          </span>
+        ))}
       </div>
     ) : null
   }
@@ -3368,7 +3448,7 @@ function App() {
           className="secondary-button small-toggle slot-change-button"
           disabled={isSaving}
           title="다른 시간에 가게 됐으면 눌러요. 이 시간 신청에서 빠지고 '일정 변경' 줄에 이름이 남아요."
-          onClick={() => applySlotStatus(slot, 'change')}
+          onClick={() => requestSlotChange(slot, myNickname)}
         >
           일정 변경
         </button>
@@ -3593,6 +3673,39 @@ function App() {
     )
   }
 
+  // 미확정 노쇼 (로컬 모드). DB의 _raid_runs_no_shows 트리거와 같은 기준이다.
+  //   출발하는 순간: 그 파티 정원(roster) 중 출발 명단에 없고 확정도 안 한 사람
+  //   출발 인원을 고칠 때: 새로 넣은 사람은 빼고, 출발 명단에서 빠진 미확정 신청자는 더한다. 준비 확인을 취소하면 비운다.
+  const getNoShows = (previous, next) => {
+    if (!next.rallyCalledAt) {
+      return []
+    }
+
+    const roster = next.weekStart === weekStartKey
+      ? getArrangedMembers(getSlotArrangement(next), next.party ?? 1).map((person) => person.nickname)
+      : []
+
+    const before = previous?.noShows ?? []
+
+    if (!next.gatheredAt) {
+      return before
+    }
+
+    const isConfirmed = (name) => getMemberSlotStatus(next, name) === 'confirmed'
+
+    if (!previous?.gatheredAt) {
+      return roster.filter((name) => !next.rallyCheckins.includes(name) && !isConfirmed(name)).sort()
+    }
+
+    if ((previous.rallyCheckins ?? []).join('|') === next.rallyCheckins.join('|')) {
+      return before
+    }
+
+    const voters = getRunPeople(next).map((person) => person.nickname)
+    const removed = (previous.rallyCheckins ?? []).filter((name) => voters.includes(name) && !isConfirmed(name))
+    return [...new Set([...before, ...removed])].filter((name) => !next.rallyCheckins.includes(name)).sort()
+  }
+
   // 준비 호출 / 체크 / 체크 취소 / 호출 취소. slotVoterNicknames는 로컬 모드에서 모두 모였는지 볼 때 쓴다.
   // members: 'start' · 'members'에서 고른 출발 인원
   const applyRaidRally = async (run, action, slotVoterNicknames, members = null) => {
@@ -3682,6 +3795,8 @@ function App() {
       && slotVoterNicknames.length > 0 && slotVoterNicknames.every((name) => nextRun.rallyCheckins.includes(name))) {
       nextRun = { ...nextRun, gatheredAt: new Date().toISOString() }
     }
+
+    nextRun = { ...nextRun, noShows: getNoShows(current, nextRun) }
 
     setRaidRuns((prev) => upsertRaidRun(prev, nextRun))
     showToast(RALLY_SUCCESS_MESSAGES[action], 'success')
@@ -4630,6 +4745,7 @@ function App() {
             <span className="member-power-inline">{member.power}</span>
           </span>
           {member.leadReady === 'O' && <span className="lead-badge" role="img" aria-label="리딩 가능"><LeadMark value="O" /></span>}
+          {renderViolationBadge(member.nickname)}
         </span>
         {/* 남은 횟수(에라쿠스)는 칸 오른쪽 위에 띄운다. 모바일은 칸이 좁아 이름 · 전투력을 밀어내지 않게 한다. */}
         {renderEntriesLeft(slot.raidName, member.nickname)}
@@ -5193,6 +5309,41 @@ function App() {
         </div>
       )}
 
+      {lateChangeConfirm && (
+        <div className="save-confirm-backdrop" onClick={() => setLateChangeConfirm(null)}>
+          <div
+            className="save-confirm-modal late-change-modal"
+            role="alertdialog"
+            aria-label="확정 후 일정 변경 확인"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <h3>확정을 바꾸면 위반으로 남아요</h3>
+            <p>
+              <span className="save-confirm-nickname">
+                {lateChangeConfirm.slot.day}요일 {formatTimeLabel(lateChangeConfirm.slot.time)} {lateChangeConfirm.slot.raidName} {lateChangeConfirm.slot.difficulty} · {lateChangeConfirm.slot.mode}
+              </span>
+              {' '}참여를 확정했고 확정이 마감됐어요. 지금 일정 변경하면 이번 주 '일정 위반'으로 기록되고 이름 옆에 표시돼요. 그래도 바꿀까요?
+            </p>
+            <div className="save-confirm-actions">
+              <button type="button" className="secondary-button" autoFocus onClick={() => setLateChangeConfirm(null)}>
+                취소
+              </button>
+              <button
+                type="button"
+                className="primary-button"
+                onClick={() => {
+                  const { slot } = lateChangeConfirm
+                  setLateChangeConfirm(null)
+                  applySlotStatus(slot, 'change')
+                }}
+              >
+                일정 변경
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {preOpenConfirm && (
         <div className="save-confirm-backdrop" onClick={() => setPreOpenConfirm(null)}>
           <div
@@ -5485,7 +5636,7 @@ function App() {
               <p>6. 현황을 보다가 '나도 참여'를 누르면 그 시간대에 바로 신청돼요. 시간대마다 먼저 신청한 10명(초월 레이드는 5명)이 1공대(초월은 1파티), 그다음 10명(5명)이 2공대(2파티)이고, 그보다 늦으면 대기예요. 준비 확인과 클리어는 공대(파티)마다 따로 해요. 시간을 다시 저장해도 순서는 그대로예요.</p>
               <p>7. 에라쿠스 유적은 출발한 뒤 클리어할 때마다 '+1 클리어'를 눌러요. 준비 완료를 누른 사람이 1회씩 차감되고, 누군가 5회를 다 쓰는 클리어만 디스코드로 알려요. 5회를 다 쓴(0/5) 사람은 클리어한 시간대와 아직 시작하지 않은 에라쿠스 신청이 일정표에서 자동으로 빠져요. 클리어한 사람은 '이번 주 클리어'에서 볼 수 있어요.</p>
               <p>8. 비탄의 설원 · 무스펠은 클리어(O)를 누르면, 클리어한 사람(준비 완료를 누른 사람)의 이번 주 같은 난이도 신청 중 아직 시작하지 않은 시간이 일정표에서 자동으로 빠지고 그 자리는 대기자가 채워요. 클리어한 시간대는 그대로 남아요.</p>
-              <p>9. 레이드 이틀 전 13시부터 전날 00시까지 '참여 확정'을 눌러요. (예: 토요일 레이드는 목 13:00 ~ 금 00:00, 수 · 목요일 레이드는 수 00:00 ~ 시작 2시간 전) 확정한 사람은 이름에 ✓, 안 한 사람은 '미확정'으로 보여요. 다른 시간에 가게 됐으면 '일정 변경'을 눌러요. 그 시간 신청에서 빠지고 대기자가 올라오며, 이름은 그 시간의 '일정 변경' 줄에 남아요.</p>
+              <p>9. 레이드 이틀 전 13시부터 전날 00시까지 '참여 확정'을 눌러요. (예: 토요일 레이드는 목 13:00 ~ 금 00:00, 수 · 목요일 레이드는 수 00:00 ~ 시작 2시간 전) 확정한 사람은 이름에 ✓, 안 한 사람은 '미확정'으로 보여요. 다른 시간에 가게 됐으면 '일정 변경'을 눌러요. 그 시간 신청에서 빠지고 대기자가 올라오며, 이름은 그 시간의 '일정 변경' 줄에 남아요. 확정 마감 뒤에 새로 신청하면 바로 확정돼요. 확정해 놓고 마감 뒤에 일정 변경하거나, 확정도 안 하고 출발 때 빠지면(미확정 노쇼) 이번 주 '일정 위반'으로 이름 옆에 표시돼요. (수요일에 초기화)</p>
               <p>10. 수요일 리셋 뒤에는 '지난 신청 불러오기'로 지난 신청을 골라 다시 등록할 수 있어요. 다시 등록한 뒤 지운 신청도 다시 불러올 수 있어요.</p>
             </div>
           )}
@@ -6349,6 +6500,7 @@ function App() {
                               <span>{member.nickname}</span>
                               <span className="member-power-inline">{member.power}</span>
                             </span>
+                            {renderViolationBadge(member.nickname)}
                             {renderEntriesLeft(raidName, member.nickname)}
                             <MemberTooltip member={member} ownerNickname={altOwnerByNickname.get(member.nickname)} showLead />
                           </span>
@@ -6836,6 +6988,27 @@ function App() {
                 </div>
               ))}
               {weeklyClears.length === 0 && <span className="empty-role">{getEmptyText('아직 클리어한 레이드가 없어요')}</span>}
+            </div>
+
+            {/* 이번 주 일정 위반: 기록 · 표시만 하고 수요일 초기화 때 사라진다. */}
+            <div className="violation-summary">
+            <h4 className="violation-head">
+              이번 주 일정 위반
+              <small>미확정 노쇼 · 확정 후 일정 변경 · 수요일에 초기화</small>
+            </h4>
+            {weeklyViolations.length > 0 ? (
+              <ul className="violation-list">
+                {weeklyViolations.map(({ nickname, type, slot }) => (
+                  <li key={`${type}-${nickname}-${getSlotLayoutKey(slot)}-${slot.party ?? 1}`}>
+                    <strong>{nickname}</strong>
+                    <span className={`violation-type is-${type}`}>{type === 'noshow' ? '미확정 노쇼' : '확정 후 일정 변경'}</span>
+                    <span className="violation-slot">{slot.day}요일 {formatTimeLabel(slot.time)} · {slot.raidName} {slot.difficulty} · {slot.mode}</span>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <span className="empty-role">{getEmptyText('이번 주 일정 위반이 없어요')}</span>
+            )}
             </div>
           </div>
           )}
