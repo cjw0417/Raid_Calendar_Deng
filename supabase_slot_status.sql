@@ -3,8 +3,10 @@
 -- 여러 번 실행해도 안전하다. 실행하기 전에는 앱에서 확정 · 일정 변경 버튼이 오류를 알린다. (신청 · 준비 확인은 그대로 된다)
 --
 -- 동작
---   - 참여 확정: 레이드 전날 00시부터 시작 4시간 전까지, 그 시간대에 신청한 사람이 "참여 확정"을 누른다.
---     수요일 레이드는 주가 수요일 00시에 바뀌므로 수요일 00시부터 받는다. 확정하지 않은 사람은 자리를 그대로 두고 "미확정"으로만 보인다.
+--   - 참여 확정: 레이드 이틀 전 13:00부터 전날 00:00까지, 그 시간대에 신청한 사람이 "참여 확정"을 누른다.
+--     (예: 토요일 레이드 → 목 13:00 ~ 금 00:00) 주가 수요일 00시에 바뀌므로
+--     초기화 직후인 수 · 목요일 레이드는 수 00:00 ~ 시작 2시간 전에 받는다.
+--     확정하지 않은 사람은 자리를 그대로 두고 "미확정"으로만 보인다.
 --   - 일정 변경: 다른 시간에 가기로 한 사람이 누른다. 그 시간대 신청이 일정표에서 빠지고(대기 1번이 올라온다),
 --     이름은 그 시간대의 "일정 변경" 줄에 남는다. 시작 전까지 누를 수 있다. 다시 신청하면 일정 변경 표시는 지워진다.
 --   - 신청에서 시간대를 빼면 그 시간대의 확정 표시도 지워진다. (트리거)
@@ -50,9 +52,10 @@ begin
 end;
 $$;
 
--- 2. 확정을 받는 시각. 앱의 getConfirmWindow(src/lib/schedule.js)와 같은 기준이어야 한다.
---    opens_at: 레이드 요일의 전날 00시 (그 주 수요일 00시보다 이르면 수요일 00시)
---    closes_at: 시작 4시간 전, starts_at: 시작 시각 (00:00은 그 요일 밤 12시)
+-- 2. 확정을 받는 시각. 앱의 getConfirmWindow(src/lib/schedule.js)와 같은 기준이어야 한다. (한국 시간)
+--    금 ~ 화 레이드: 이틀 전 13:00 ~ 전날 00:00 (예: 토요일 레이드 → 목 13:00 ~ 금 00:00)
+--    수 · 목 레이드: 주가 수요일 00시에 바뀌어 그 전에는 신청이 없으므로 수 00:00 ~ 시작 2시간 전
+--    starts_at: 시작 시각 (00:00은 그 요일 밤 12시)
 create or replace function public._slot_confirm_times(p_week_start date, p_day text, p_time text)
 returns table (opens_at timestamptz, closes_at timestamptz, starts_at timestamptz)
 language sql
@@ -60,8 +63,14 @@ immutable
 set search_path = public, extensions
 as $$
   select
-    greatest(p_week_start::timestamp, (x.slot_date - 1)::timestamp) at time zone 'Asia/Seoul',
-    y.start_at - interval '4 hours',
+    case when p_day in ('수', '목')
+      then p_week_start::timestamp at time zone 'Asia/Seoul'
+      else ((x.slot_date - 2) + time '13:00') at time zone 'Asia/Seoul'
+    end,
+    case when p_day in ('수', '목')
+      then y.start_at - interval '2 hours'
+      else (x.slot_date - 1)::timestamp at time zone 'Asia/Seoul'
+    end,
     y.start_at
   from (
     select p_week_start + (array_position(array['수', '목', '금', '토', '일', '월', '화'], p_day) - 1) as slot_date
@@ -77,7 +86,7 @@ revoke execute on function public._slot_confirm_times(date, text, text) from pub
 --    p_action: 'confirm' | 'unconfirm' | 'change'
 --    반환값: { "statuses": [그 시간대의 상태들], "schedule": 바뀐 신청 | null, "deleted": true|false }
 --            또는 { "error": 'invalid' | 'locked' | 'bad_request' | 'not_participant'
---                            | 'confirm_not_open'(아직 전날이 아님) | 'confirm_closed'(시작 4시간 전이 지남) | 'already_started' }
+--                            | 'confirm_not_open'(아직 받기 전) | 'confirm_closed'(확정 마감) | 'already_started' }
 create or replace function public.member_set_slot_status(
   p_nickname text,
   p_password text,

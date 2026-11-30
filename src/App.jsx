@@ -68,6 +68,7 @@ import {
   saveLocalSlotStatuses,
   getConfirmWindow,
   getConfirmPhase,
+  formatConfirmDeadline,
   isSinglePartyRaid,
   RAID_ONGOING_MS,
   RALLY_OPEN_BEFORE_MS,
@@ -3345,7 +3346,7 @@ function App() {
 
     const isConfirmed = getMemberSlotStatus(slot, myNickname) === 'confirmed'
     const closesAt = getConfirmWindow(weekDates, slot.day, slot.time).closesAt
-    const closeText = formatTimeLabel(`${String(new Date(closesAt).getHours()).padStart(2, '0')}:${String(new Date(closesAt).getMinutes()).padStart(2, '0')}`)
+    const closeText = formatConfirmDeadline(closesAt)
 
     return (
       <div className={`slot-confirm-bar ${isConfirmed ? 'is-confirmed' : phase === 'open' ? 'is-pending' : ''}`}>
@@ -5484,7 +5485,7 @@ function App() {
               <p>6. 현황을 보다가 '나도 참여'를 누르면 그 시간대에 바로 신청돼요. 시간대마다 먼저 신청한 10명(초월 레이드는 5명)이 1공대(초월은 1파티), 그다음 10명(5명)이 2공대(2파티)이고, 그보다 늦으면 대기예요. 준비 확인과 클리어는 공대(파티)마다 따로 해요. 시간을 다시 저장해도 순서는 그대로예요.</p>
               <p>7. 에라쿠스 유적은 출발한 뒤 클리어할 때마다 '+1 클리어'를 눌러요. 준비 완료를 누른 사람이 1회씩 차감되고, 누군가 5회를 다 쓰는 클리어만 디스코드로 알려요. 5회를 다 쓴(0/5) 사람은 클리어한 시간대와 아직 시작하지 않은 에라쿠스 신청이 일정표에서 자동으로 빠져요. 클리어한 사람은 '이번 주 클리어'에서 볼 수 있어요.</p>
               <p>8. 비탄의 설원 · 무스펠은 클리어(O)를 누르면, 클리어한 사람(준비 완료를 누른 사람)의 이번 주 같은 난이도 신청 중 아직 시작하지 않은 시간이 일정표에서 자동으로 빠지고 그 자리는 대기자가 채워요. 클리어한 시간대는 그대로 남아요.</p>
-              <p>9. 레이드 전날 00시부터 시작 4시간 전까지 '참여 확정'을 눌러요. (수요일 레이드는 수요일 00시부터) 확정한 사람은 이름에 ✓, 안 한 사람은 '미확정'으로 보여요. 다른 시간에 가게 됐으면 '일정 변경'을 눌러요. 그 시간 신청에서 빠지고 대기자가 올라오며, 이름은 그 시간의 '일정 변경' 줄에 남아요.</p>
+              <p>9. 레이드 이틀 전 13시부터 전날 00시까지 '참여 확정'을 눌러요. (예: 토요일 레이드는 목 13:00 ~ 금 00:00, 수 · 목요일 레이드는 수 00:00 ~ 시작 2시간 전) 확정한 사람은 이름에 ✓, 안 한 사람은 '미확정'으로 보여요. 다른 시간에 가게 됐으면 '일정 변경'을 눌러요. 그 시간 신청에서 빠지고 대기자가 올라오며, 이름은 그 시간의 '일정 변경' 줄에 남아요.</p>
               <p>10. 수요일 리셋 뒤에는 '지난 신청 불러오기'로 지난 신청을 골라 다시 등록할 수 있어요. 다시 등록한 뒤 지운 신청도 다시 불러올 수 있어요.</p>
             </div>
           )}
@@ -6259,13 +6260,14 @@ function App() {
               <div className="confirm-needed" role="region" aria-label="참여 확정 필요">
                 <div className="confirm-needed-head">
                   <strong>참여 확정이 필요해요 <span className="confirm-needed-count">{myPendingConfirms.length}건</span></strong>
-                  <small>시작 4시간 전까지 눌러 주세요. 못 가게 됐으면 '일정 변경'을 눌러요.</small>
+                  <small>마감 전까지 눌러 주세요. 못 가게 됐으면 '일정 변경'을 눌러요.</small>
                 </div>
                 {myPendingConfirms.map(({ nickname, slot }) => (
                   <div key={`${nickname}-${getSlotLayoutKey({ ...slot, weekStart: weekStartKey })}`} className="confirm-needed-item">
                     <span className="confirm-needed-slot">
                       <strong>{slot.day} {formatTimeLabel(slot.time)}</strong> {slot.raidName} {slot.difficulty} · {slot.mode}
                       {nickname !== loggedInNickname && <small> · {nickname}</small>}
+                      <small className="confirm-needed-deadline"> · {formatConfirmDeadline(getConfirmWindow(weekDates, slot.day, slot.time).closesAt)}까지</small>
                     </span>
                     <span className="confirm-needed-actions">
                       <button type="button" className="primary-button small-toggle" disabled={isSaving} onClick={() => applySlotStatus(slot, 'confirm')}>

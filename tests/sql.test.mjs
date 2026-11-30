@@ -705,9 +705,11 @@ const confirmTimes = async (week, day, time) => (await rows(
   `select to_char(opens_at at time zone 'Asia/Seoul','MM-DD HH24:MI') o, to_char(closes_at at time zone 'Asia/Seoul','MM-DD HH24:MI') c, to_char(starts_at at time zone 'Asia/Seoul','MM-DD HH24:MI') s from public._slot_confirm_times($1::date,$2,$3)`,
   [week, day, time],
 ))[0]
-check('확정 시간: 수요일은 수 00시부터 (주가 바뀌는 날)', await confirmTimes('2026-12-02', '수', '21:00'), { o: '12-02 00:00', c: '12-02 17:00', s: '12-02 21:00' })
-check('확정 시간: 토요일은 전날(금) 00시부터 시작 4시간 전까지', await confirmTimes('2026-12-02', '토', '21:00'), { o: '12-04 00:00', c: '12-05 17:00', s: '12-05 21:00' })
-check('확정 시간: 24:00은 그 요일 밤 12시', await confirmTimes('2026-12-02', '목', '00:00'), { o: '12-02 00:00', c: '12-03 20:00', s: '12-04 00:00' })
+check('확정 시간: 토요일 레이드는 목 13:00 ~ 금 00:00', await confirmTimes('2026-12-02', '토', '21:00'), { o: '12-03 13:00', c: '12-04 00:00', s: '12-05 21:00' })
+check('확정 시간: 금요일 레이드는 수 13:00 ~ 목 00:00', await confirmTimes('2026-12-02', '금', '21:00'), { o: '12-02 13:00', c: '12-03 00:00', s: '12-04 21:00' })
+check('확정 시간: 수요일 레이드는 수 00:00 ~ 시작 2시간 전 (초기화 직후)', await confirmTimes('2026-12-02', '수', '21:00'), { o: '12-02 00:00', c: '12-02 19:00', s: '12-02 21:00' })
+check('확정 시간: 목요일 24:00 레이드는 수 00:00 ~ 금 00:00의 2시간 전', await confirmTimes('2026-12-02', '목', '00:00'), { o: '12-02 00:00', c: '12-03 22:00', s: '12-04 00:00' })
+check('확정 시간: 화요일 24:00 레이드는 일 13:00 ~ 월 00:00', await confirmTimes('2026-12-02', '화', '00:00'), { o: '12-06 13:00', c: '12-07 00:00', s: '12-09 00:00' })
 
 // 확정 시간 계산만 대역으로 바꿔 열림 · 마감 · 시작 후를 만든다. (끝나면 파일을 다시 실행해 되돌린다)
 const setConfirmWindow = (opens, closes, starts) => db.exec(`
@@ -741,9 +743,9 @@ check('신청에서 그 시간대를 빼면 확정 표시도 지워짐', await s
 await save('확정1', selection(['금', '20:00']), HARD)
 
 await setConfirmWindow('1 hour', '5 hours', '9 hours')
-check('전날 전에는 확정 불가', (await slotStatus('확정1', 'confirm')).error, 'confirm_not_open')
+check('받기 전에는 확정 불가', (await slotStatus('확정1', 'confirm')).error, 'confirm_not_open')
 await setConfirmWindow('-10 hours', '-1 hour', '3 hours')
-check('시작 4시간 전이 지나면 확정 불가', (await slotStatus('확정1', 'confirm')).error, 'confirm_closed')
+check('마감이 지나면 확정 불가', (await slotStatus('확정1', 'confirm')).error, 'confirm_closed')
 
 statusResult = await slotStatus('확정2', 'change')
 check('일정 변경: 마감 뒤에도 시작 전이면 가능', statusResult.error ?? 'ok', 'ok')

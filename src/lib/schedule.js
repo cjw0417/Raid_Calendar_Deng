@@ -371,22 +371,42 @@ export function saveLocalSlotStatuses(list) {
   }
 }
 
-// 참여 확정은 레이드 전날 00시부터 시작 4시간 전까지 받는다. (DB의 _slot_confirm_times와 같은 기준)
-// 수요일 레이드는 주가 수요일 00시에 바뀌므로 수요일 00시부터 받는다.
-export const CONFIRM_CLOSE_BEFORE_MS = 4 * 60 * 60 * 1000
+// 참여 확정은 레이드 이틀 전 13:00부터 전날 00:00까지 받는다. (예: 토요일 레이드 → 목 13:00 ~ 금 00:00)
+// 주가 수요일 00시에 바뀌어 그 전에는 신청이 없으므로, 초기화 직후인 수 · 목요일 레이드는 수 00:00 ~ 시작 2시간 전에 받는다.
+// DB의 _slot_confirm_times와 같은 기준이어야 한다.
+export const CONFIRM_OPEN_HOUR = 13
+export const CONFIRM_EARLY_DAYS = ['수', '목']
+export const CONFIRM_CLOSE_BEFORE_MS = 2 * 60 * 60 * 1000
 
 export function getConfirmWindow(weekDates, day, time) {
-  const dayIndex = weekdayNames.indexOf(day)
   const startsAt = getSlotStartDate(weekDates, day, time).getTime()
-  const dayBefore = new Date(weekDates[dayIndex])
-  dayBefore.setDate(dayBefore.getDate() - 1)
-  dayBefore.setHours(0, 0, 0, 0)
 
-  return {
-    opensAt: Math.max(dayBefore.getTime(), weekDates[0].getTime()),
-    closesAt: startsAt - CONFIRM_CLOSE_BEFORE_MS,
-    startsAt,
+  if (CONFIRM_EARLY_DAYS.includes(day)) {
+    return { opensAt: weekDates[0].getTime(), closesAt: startsAt - CONFIRM_CLOSE_BEFORE_MS, startsAt }
   }
+
+  const raidDay = weekDates[weekdayNames.indexOf(day)]
+  const opens = new Date(raidDay)
+  opens.setDate(opens.getDate() - 2)
+  opens.setHours(CONFIRM_OPEN_HOUR, 0, 0, 0)
+  const closes = new Date(raidDay)
+  closes.setDate(closes.getDate() - 1)
+  closes.setHours(0, 0, 0, 0)
+
+  return { opensAt: opens.getTime(), closesAt: closes.getTime(), startsAt }
+}
+
+// 확정 마감 시각 문구: "금 24:00", "수 17:00" (00:00은 전날 24:00으로 쓴다)
+export function formatConfirmDeadline(time) {
+  const date = new Date(time)
+  const isMidnight = date.getHours() === 0 && date.getMinutes() === 0
+
+  if (isMidnight) {
+    date.setDate(date.getDate() - 1)
+  }
+
+  const dayName = ['일', '월', '화', '수', '목', '금', '토'][date.getDay()]
+  return `${dayName} ${isMidnight ? '24:00' : `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`}`
 }
 
 // 'before'(전날 전) | 'open'(확정 받는 중) | 'closed'(확정 마감, 시작 전) | 'started'(시작함)

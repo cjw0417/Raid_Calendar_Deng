@@ -6436,8 +6436,9 @@ input::placeholder {
   gap: 6px;
 }
 
+/* 모바일에서도 누르기 쉽게 40px 높이 */
 .confirm-needed-actions button {
-  min-height: 0;
-  padding: 6px 12px;
-  font-size: 0.76rem;
+  min-height: 40px;
+  padding: 6px 14px;
+  font-size: 0.78rem;
 }
