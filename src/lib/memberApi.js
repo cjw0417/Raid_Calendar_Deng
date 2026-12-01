@@ -110,8 +110,9 @@ function checkNewPassword(newPassword) {
 // ---------- 관리자 대신 처리 (supabase_admin.sql) ----------
 // 관리자가 다른 사람 대신 처리할 때 비밀번호 자리에 이것을 넘긴다. callRpc가 admin_act로 돌려 보낸다.
 // DB는 관리자 비밀번호를 확인한 뒤, 그 사람이 직접 누를 때와 같은 함수를 같은 규칙으로 실행한다.
-export function adminCredential(adminNickname, adminPassword) {
-  return { isAdminCredential: true, adminNickname, adminPassword }
+// note: 관리 기록에만 남길 덧붙임 (예: { p_admin_slot: { day, time }, p_admin_reason: 'no_show' }). DB 함수는 쓰지 않는다.
+export function adminCredential(adminNickname, adminPassword, note = null) {
+  return { isAdminCredential: true, adminNickname, adminPassword, note }
 }
 
 // admin_act가 대신 실행할 수 있는 함수 (supabase_admin.sql의 목록과 같다)
@@ -141,7 +142,7 @@ async function callRpc(name, params) {
       p_admin_nickname: credential.adminNickname,
       p_admin_password: credential.adminPassword,
       p_action: name,
-      p_params: targetParams,
+      p_params: { ...targetParams, ...(credential.note ?? {}) },
     })
   }
 
@@ -407,7 +408,8 @@ export async function checkIsAdmin(nickname) {
 
   if (supabase) {
     try {
-      return Boolean(await callRpc('member_is_admin', { p_nickname: nickname }))
+      // 정확히 true일 때만 관리자로 본다. (예상하지 못한 응답을 관리자로 잘못 보지 않게)
+      return (await callRpc('member_is_admin', { p_nickname: nickname })) === true
     } catch {
       return false
     }
@@ -457,6 +459,16 @@ export async function fetchAdminActions(adminNickname, adminPassword) {
   }
 
   return callRpc('admin_recent_actions', { p_admin_nickname: adminNickname, p_admin_password: adminPassword })
+}
+
+// 관리 기록 지우기 (supabase_admin.sql의 admin_delete_actions). ids: 지울 기록 번호들, null이면 이번 주 기록 모두.
+// 반환값: { deleted } 또는 { error }. 로컬 모드는 기록이 없어 null.
+export async function deleteAdminActions(adminNickname, adminPassword, ids) {
+  if (!supabase) {
+    return null
+  }
+
+  return callRpc('admin_delete_actions', { p_admin_nickname: adminNickname, p_admin_password: adminPassword, p_ids: ids })
 }
 
 // 직접 배치 저장 (supabase_raid_runs.sql). 그 시간대에 리딩 가능(O)으로 신청한 사람만 바꿀 수 있다.

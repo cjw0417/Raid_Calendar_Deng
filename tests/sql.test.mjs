@@ -905,6 +905,24 @@ check('이번 주 관리 기록: 최근 순, 이번 주 것만 (지난주 기록
   recent.some((item) => item.target_nickname === '지난주'),
 ], [true, 'account:delete_member', '대상', true, false])
 check('이번 주 관리 기록: 관리자가 아니거나 비밀번호가 틀리면 못 봄', [await recentActions('일반인', '2222'), await recentActions('관리자', '0000')], [{ error: 'not_admin' }, { error: 'invalid' }])
+
+// 명단에서 뺄 때 앱이 덧붙이는 값(뺀 시간 · 출발 안 함)은 기록에만 남고 저장에는 영향이 없다.
+adminResult = await adminAct('관리자', '1111', 'member_save_schedule', { ...saveParams('출발안함', selection(['일', '22:00'])), p_admin_slot: { day: '일', time: '23:00' }, p_admin_reason: 'no_show' })
+check('출발 안 함으로 뺌: 저장은 그대로 되고 기록에 이유 · 뺀 시간이 남음', [
+  adminResult.schedule?.nickname,
+  (await rows(`select params->>'p_admin_reason' reason, params->'p_admin_slot'->>'time' slot_time from public.admin_action_log where target_nickname='출발안함' order by id desc limit 1`))[0],
+], ['출발안함', { reason: 'no_show', slot_time: '23:00' }])
+
+// 관리 기록 지우기 (이번 주 것만)
+const deleteActions = async (admin, password, ids) => (await rows(`select public.admin_delete_actions($1,$2,$3::bigint[]) r`, [admin, password, ids]))[0].r
+const beforeDelete = (await recentActions('관리자', '1111')).actions
+check('관리 기록 지우기: 관리자가 아니면 거절, 빈 목록도 거절', [await deleteActions('일반인', '2222', null), await deleteActions('관리자', '1111', [])], [{ error: 'not_admin' }, { error: 'bad_request' }])
+check('관리 기록 한 건 지우기', [await deleteActions('관리자', '1111', [beforeDelete[0].id]), (await recentActions('관리자', '1111')).actions.some((item) => item.id === beforeDelete[0].id)], [{ deleted: 1 }, false])
+check('관리 기록 모두 지우기: 이번 주 것만 (지난주 기록은 그대로)', [
+  await deleteActions('관리자', '1111', null),
+  (await recentActions('관리자', '1111')).actions.length,
+  (await rows(`select count(*)::int c from public.admin_action_log where target_nickname='지난주'`))[0].c,
+], [{ deleted: beforeDelete.length - 1 }, 0, 1])
 check('대신 처리 함수는 누구나 부르되, 관리자 확인 · 목록 · 기록은 못 봄', (await rows(`
   select has_function_privilege('anon','public.admin_act(text,text,text,jsonb)','execute') a,
          has_function_privilege('anon','public.admin_account(text,text,text,text)','execute') b,
@@ -912,8 +930,9 @@ check('대신 처리 함수는 누구나 부르되, 관리자 확인 · 목록 �
          has_function_privilege('anon','public._verify_admin(text,text)','execute') d,
          has_table_privilege('anon','public.admin_members','select') e,
          has_table_privilege('anon','public.admin_action_log','select') f,
-         has_function_privilege('anon','public.admin_recent_actions(text,text)','execute') g
-`))[0], { a: true, b: true, c: true, d: false, e: false, f: false, g: true })
+         has_function_privilege('anon','public.admin_recent_actions(text,text)','execute') g,
+         has_function_privilege('anon','public.admin_delete_actions(text,text,bigint[])','execute') h
+`))[0], { a: true, b: true, c: true, d: false, e: false, f: false, g: true, h: true })
 
 console.log(failures ? `\n실패 ${failures}건` : '\n모두 통과')
 process.exit(failures ? 1 : 0)

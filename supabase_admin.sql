@@ -12,7 +12,9 @@
 --       비밀번호 초기화 · 잠금 풀기 · 부캐 연결 끊기
 --       → admin_account
 --   - 관리자가 한 일은 admin_action_log에 남는다. (누가 · 누구를 · 무엇을 · 언제)
---     관리자 화면의 '이번 주 관리 기록'에서 이번 주 것만 보여 준다. (admin_recent_actions)
+--     관리자 화면의 '이번 주 관리 기록'에서 이번 주 것만 보여 주고(admin_recent_actions), 한 건씩 또는 모두 지울 수 있다(admin_delete_actions).
+--     앱은 p_params에 기록에만 쓰는 값을 덧붙인다: p_admin_slot { day, time } 명단에서 뺀 시간,
+--     p_admin_reason 'no_show' 시작한 뒤 출발하지 않은 사람을 뺌. (member_* 함수에는 넘기지 않는다)
 --
 -- 관리자: 조댕 (2026-12-02 사용자 결정). 이 파일을 실행하면 넣는다. (아래 1번)
 --   다른 관리자를 더하거나 빼려면 (닉네임은 본캐로):
@@ -243,12 +245,45 @@ begin
 end;
 $$;
 
--- 6. 앱에서 호출할 수 있는 함수만 공개
+-- 6. 관리 기록 지우기 (관리자만, 이번 주 기록만). p_ids: 지울 기록 번호들, null이면 이번 주 기록을 모두 지운다.
+--    반환값: { "deleted": 지운 건수 } 또는 { "error": 'not_admin' | 'invalid' | 'locked' | 'bad_request' }
+create or replace function public.admin_delete_actions(p_admin_nickname text, p_admin_password text, p_ids bigint[] default null)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  verify_result text;
+  deleted_count integer;
+begin
+  verify_result := public._verify_admin(p_admin_nickname, p_admin_password);
+
+  if verify_result <> 'ok' then
+    return jsonb_build_object('error', verify_result);
+  end if;
+
+  if p_ids is not null and cardinality(p_ids) = 0 then
+    return jsonb_build_object('error', 'bad_request');
+  end if;
+
+  delete from public.admin_action_log
+  where created_at >= public._current_week_start()
+    and (p_ids is null or id = any(p_ids));
+
+  get diagnostics deleted_count = row_count;
+  return jsonb_build_object('deleted', deleted_count);
+end;
+$$;
+
+-- 7. 앱에서 호출할 수 있는 함수만 공개
 revoke execute on function public.member_is_admin(text) from public;
 revoke execute on function public.admin_act(text, text, text, jsonb) from public;
 revoke execute on function public.admin_account(text, text, text, text) from public;
 revoke execute on function public.admin_recent_actions(text, text) from public;
+revoke execute on function public.admin_delete_actions(text, text, bigint[]) from public;
 grant execute on function public.member_is_admin(text) to anon, authenticated;
 grant execute on function public.admin_act(text, text, text, jsonb) to anon, authenticated;
 grant execute on function public.admin_account(text, text, text, text) to anon, authenticated;
 grant execute on function public.admin_recent_actions(text, text) to anon, authenticated;
+grant execute on function public.admin_delete_actions(text, text, bigint[]) to anon, authenticated;

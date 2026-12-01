@@ -52,13 +52,14 @@
   }
 
   /* 가운데를 길게 내려 봐도 오른쪽 칸은 따라온다 (칸 안에서 따로 스크롤).
-     왼쪽 칸(신청)은 따로 스크롤하지 않고 한 화면에 다 보이게 짧게 둔다. (사용자 요청) */
+     왼쪽 칸(신청)은 따로 스크롤하지 않고 한 화면에 다 보이게 짧게 둔다. (사용자 요청)
+     칸 안 스크롤이 끝나면 페이지가 이어서 내려가야 한다. 페이지 맨 위에서는 칸이 상단 줄 아래에서 시작해
+     아래쪽이 화면 밖에 있어서, 이어서 내려가지 않으면 칸의 맨 아래가 보이지 않는다. (overscroll-behavior: contain을 쓰지 않는 까닭, 2026-12-02) */
   .content-grid.is-three.is-compact .side-column {
     position: sticky;
     top: 12px;
     max-height: calc(100vh - 24px);
     overflow-y: auto;
-    overscroll-behavior: contain;
     scrollbar-width: thin;
   }
 
@@ -79,13 +80,13 @@
     grid-template-columns: minmax(290px, 330px) minmax(0, 1fr) auto;
   }
 
+  /* 칸 안 스크롤이 끝나면 페이지가 이어서 내려간다. (위의 간단히 보기와 같은 까닭) */
   .content-grid.is-three:not(.is-compact) .my-column,
   .content-grid.is-three:not(.is-compact) .side-column {
     position: sticky;
     top: 12px;
     max-height: calc(100vh - 24px);
     overflow-y: auto;
-    overscroll-behavior: contain;
     scrollbar-width: thin;
   }
 
@@ -601,6 +602,23 @@
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
+}
+
+/* 공략 방식 줄: 레이드 탭 아래에 따로 (이름표 + 트라이 · 반숙이상) */
+.party-compact-modes {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: -4px 0 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line-faint);
+}
+
+.party-compact-modes-label {
+  color: var(--text-muted);
+  font-size: 0.8rem;
+  font-weight: 700;
 }
 
 .party-compact-tab {

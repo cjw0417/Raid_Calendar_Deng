@@ -304,7 +304,8 @@ const CHAPTERS = [
       <>
         <div className="ug-card">
           <Pin n={1} />
-          <div className="ug-btns"><span className="ug-chip is-me">무스펠 보통 12</span><span className="ug-chip">무스펠 어려움 0</span><span className="ug-chip is-me">트라이 12</span></div>
+          <div className="ug-btns"><span className="ug-chip is-me">무스펠 보통 12</span><span className="ug-chip">무스펠 어려움 0</span></div>
+          <div className="ug-btns"><span className="ug-caption">공략 방식</span><span className="ug-chip is-me">트라이 12</span><span className="ug-chip">반숙이상 0</span></div>
         </div>
         <div className="ug-card">
           <div className="ug-row"><span><strong>21:00</strong> <span className="ug-ok">10/10 +2</span></span><span className="ug-btn is-join"><Pin n={4} />⇄ 배치</span></div>
@@ -327,7 +328,7 @@ const CHAPTERS = [
       </>
     ),
     steps: [
-      ['레이드 고르기', '레이드 · 난이도와 공략 방식을 골라요. 옆의 숫자는 신청한 사람 수예요.'],
+      ['레이드 고르기', '레이드 · 난이도를 고르고, 그 아래 줄에서 공략 방식(트라이 · 반숙이상)을 골라요. 옆의 숫자는 신청한 사람 수예요.'],
       ['A · B 파티', '한 공대는 5명씩 A · B 두 파티예요. 리딩 가능한 사람과 치유성을 양쪽에 나누고, 전투력이 비슷해지도록 자동으로 나눠요.'],
       ['리딩 표시', '이름 옆의 빨간 동그라미가 리딩 가능한 사람이에요.'],
       ['배치', '그 시간에 리딩 가능으로 신청한 사람에게만 보여요. 누른 뒤 사람을 다른 공대, A · B, 대기로 옮기고 완료를 누르면 모두에게 같은 배치로 보여요.'],

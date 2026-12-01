@@ -19,6 +19,104 @@ import './admin.css'
 
 const getSlotKey = (slot) => `${slot.raidName}|${slot.difficulty}|${slot.mode}|${slot.day}|${slot.time}`
 
+// ---------- 명단 아래 '이름으로 추가' (관리자에게만, 2026-12-02 사용자 결정) ----------
+// 레이드 페이지에 등록하지 않은 사람도 닉네임만 적어 이 시간에 넣는다. 처음 보는 닉네임이면 직업 · 전투력 · 리딩을 함께 정한다.
+// getCharacter(nickname): 저장된 캐릭터 정보 { className, power, leadReady } 또는 null
+// onAdd(nickname, info): 성공하면 true (규칙 확인 · 알림은 App의 대신 신청이 한다)
+export function AdminSlotAddForm({ slot, people, getCharacter, onAdd, busy }) {
+  const [nickname, setNickname] = useState('')
+  const [className, setClassName] = useState('')
+  const [powerText, setPowerText] = useState('')
+  const [leadReady, setLeadReady] = useState('X')
+  const [error, setError] = useState('')
+  const trimmed = nickname.trim()
+  const known = trimmed ? getCharacter(trimmed) : null
+  const listId = `admin-add-names-${slot.day}-${slot.time}-${slot.raidName}-${slot.difficulty}-${slot.mode}`.replace(/\s+/g, '')
+  const slotText = `${slot.day}요일 ${formatTimeLabel(slot.time)} ${slot.raidName} ${slot.difficulty} ${slot.mode}`
+
+  const submit = async (event) => {
+    event.preventDefault()
+
+    if (!trimmed) {
+      setError('넣을 닉네임을 적어 주세요.')
+      return
+    }
+
+    let info = known
+
+    if (!info) {
+      const power = parsePowerInput(powerText)
+
+      if (!className) {
+        setError('처음 보는 닉네임이에요. 직업을 골라 주세요.')
+        return
+      }
+
+      if (!power) {
+        setError('전투력을 숫자로 적어 주세요. (예: 750k, 1.2M)')
+        return
+      }
+
+      info = { className, power, leadReady }
+    }
+
+    setError('')
+
+    if (await onAdd(trimmed, info)) {
+      setNickname('')
+      setClassName('')
+      setPowerText('')
+      setLeadReady('X')
+    }
+  }
+
+  return (
+    <form className="admin-slot-add" aria-label={`${slotText}에 이름으로 추가 (관리자)`} onSubmit={submit}>
+      <span className="admin-slot-add-title">관리자 · 이름으로 추가</span>
+      <div className="admin-slot-add-row">
+        <input
+          value={nickname}
+          list={listId}
+          placeholder="닉네임"
+          aria-label="추가할 닉네임"
+          onChange={(event) => setNickname(event.target.value)}
+        />
+        <button type="submit" className="admin-button is-primary" disabled={busy}>추가</button>
+      </div>
+      <datalist id={listId}>
+        {people.map((name) => <option key={name} value={name} />)}
+      </datalist>
+      {trimmed && known && (
+        <p className="admin-note">{known.className} · {known.power} · {known.leadReady === 'O' ? '리딩 가능' : '리딩 불가'}(저장된 정보)로 넣어요.</p>
+      )}
+      {trimmed && !known && (
+        <div className="admin-slot-add-fields">
+          <p className="admin-note">처음 보는 닉네임이에요. 직업 · 전투력을 정해 주세요.</p>
+          <label className="admin-field">
+            <span>직업</span>
+            <select value={className} onChange={(event) => setClassName(event.target.value)}>
+              <option value="">고르기</option>
+              {classOptions.map((value) => <option key={value} value={value}>{value}</option>)}
+            </select>
+          </label>
+          <label className="admin-field">
+            <span>전투력</span>
+            <input value={powerText} inputMode="decimal" placeholder="예: 750k" onChange={(event) => setPowerText(event.target.value)} />
+          </label>
+          <label className="admin-field">
+            <span>리딩</span>
+            <select value={leadReady} onChange={(event) => setLeadReady(event.target.value)}>
+              <option value="O">리딩 가능</option>
+              <option value="X">리딩 불가</option>
+            </select>
+          </label>
+        </div>
+      )}
+      {error && <p className="admin-error" role="alert">{error}</p>}
+    </form>
+  )
+}
+
 // ---------- 이번 주 관리 기록 (admin_action_log) ----------
 const DAY_LETTERS = '일월화수목금토'
 
@@ -49,6 +147,17 @@ function describeLogAction(item) {
   const params = item.params ?? {}
   const schedule = params.p_schedule ?? {}
   const slotText = [params.p_day && `${params.p_day} ${formatTimeLabel(params.p_time)}`, params.p_raid_name, params.p_difficulty, params.p_mode].filter(Boolean).join(' ')
+  const removedSlot = params.p_admin_slot
+
+  // 명단에서 뺀 기록: 어느 시간을 뺐는지 (시작한 뒤 출발하지 않은 사람이면 '출발 안 함')
+  if (removedSlot && ['member_save_schedule', 'member_delete_schedule'].includes(item.action)) {
+    const raidText = item.action === 'member_save_schedule'
+      ? [schedule.raid_name, schedule.difficulty, schedule.mode]
+      : [params.p_raid_name, params.p_difficulty, params.p_mode]
+
+    return `${removedSlot.day} ${formatTimeLabel(removedSlot.time)} ${raidText.filter(Boolean).join(' ')} 빼기${params.p_admin_reason === 'no_show' ? ' · 출발 안 함' : ''}`
+  }
+
   const describe = {
     member_save_schedule: () => `${[schedule.raid_name, schedule.difficulty, schedule.mode].filter(Boolean).join(' ')} 신청 저장 (${formatLogSelection(schedule.day_time_selection)})`,
     member_delete_schedule: () => `${slotText} 신청 빼기`,
@@ -73,30 +182,60 @@ function getLogError(item) {
   return item.result?.error ?? ''
 }
 
-function ActionLog({ log, onReload }) {
+// onDelete(ids): 기록 지우기 (ids가 null이면 이번 주 기록 모두). 지우기 전에 한 번 묻는다. (지우면 되돌릴 수 없어서)
+function ActionLog({ log, onReload, onDelete, isDeleting }) {
+  const confirmDelete = (message, ids) => {
+    if (window.confirm(message)) {
+      onDelete(ids)
+    }
+  }
+
   return (
     <section className="admin-section" aria-labelledby="admin-log-title">
       <div className="admin-section-head">
         <h3 id="admin-log-title">이번 주 관리 기록</h3>
         {log.state !== 'local' && (
-          <button type="button" className="admin-button" onClick={onReload}>다시 불러오기</button>
+          <div className="admin-slot-actions">
+            <button type="button" className="admin-button" onClick={onReload}>다시 불러오기</button>
+            {log.state === 'ready' && log.actions.length > 0 && (
+              <button
+                type="button"
+                className="admin-button is-danger admin-log-clear"
+                disabled={isDeleting}
+                onClick={() => confirmDelete(`이번 주 관리 기록 ${log.actions.length}건을 모두 지울까요?\n지운 기록은 되돌릴 수 없어요.`, null)}
+              >
+                모두 지우기
+              </button>
+            )}
+          </div>
         )}
       </div>
       {log.state === 'local' && <p className="admin-note">관리 기록은 Supabase에 연결했을 때만 남아요.</p>}
       {log.state === 'loading' && <p className="admin-empty">불러오는 중이에요.</p>}
       {log.state === 'error' && <p className="admin-error" role="alert">관리 기록을 불러오지 못했어요. {log.message}</p>}
+      {log.deleteError && <p className="admin-error" role="alert">기록을 지우지 못했어요. {log.deleteError}</p>}
       {log.state === 'ready' && (log.actions.length > 0 ? (
         <ul className="admin-log">
           {log.actions.map((item) => {
             const error = getLogError(item)
+            const text = describeLogAction(item)
 
             return (
               <li key={item.id}>
                 <span className="admin-log-time">{formatLogTime(item.created_at)}</span>
                 <span className="admin-log-text">
-                  <strong>{item.admin_nickname}</strong> → <strong>{item.target_nickname}</strong> · {describeLogAction(item)}
+                  <strong>{item.admin_nickname}</strong> → <strong>{item.target_nickname}</strong> · {text}
                 </span>
                 {error && <span className="admin-log-error">안 됨 · {describeAuthResult(error)}</span>}
+                <button
+                  type="button"
+                  className="admin-button admin-log-delete"
+                  disabled={isDeleting}
+                  aria-label={`${item.target_nickname} · ${text} 기록 지우기`}
+                  onClick={() => confirmDelete(`이 기록을 지울까요?\n${item.target_nickname} · ${text}\n지운 기록은 되돌릴 수 없어요.`, [item.id])}
+                >
+                  지우기
+                </button>
               </li>
             )
           })}
@@ -311,12 +450,13 @@ function SignupForm({ person, busy, todayName, actions }) {
   )
 }
 
-export default function AdminPanel({ people, getPerson, actions: rawActions, loadLog, busy, isShared, todayName, onClose }) {
+export default function AdminPanel({ people, getPerson, actions: rawActions, loadLog, deleteLog, busy, isShared, todayName, onClose }) {
   const [query, setQuery] = useState('')
   const [selected, setSelected] = useState('')
-  // 이번 주 관리 기록: { state: 'loading' | 'ready' | 'local' | 'error', actions, message }
+  // 이번 주 관리 기록: { state: 'loading' | 'ready' | 'local' | 'error', actions, message, deleteError }
   const [log, setLog] = useState({ state: 'loading', actions: [] })
   const [logTick, setLogTick] = useState(0)
+  const [isDeletingLog, setIsDeletingLog] = useState(false)
   const loadLogRef = useRef(loadLog)
   const closeRef = useRef(null)
   const detailRef = useRef(null)
@@ -362,6 +502,29 @@ export default function AdminPanel({ people, getPerson, actions: rawActions, loa
   }, [logTick])
 
   const reloadLog = () => setLogTick((tick) => tick + 1)
+
+  // 관리 기록 지우기 (ids가 null이면 이번 주 기록 모두). 지운 뒤 다시 불러온다.
+  const removeLog = async (ids) => {
+    let result
+    setIsDeletingLog(true)
+
+    try {
+      result = await deleteLog(ids)
+    } catch (error) {
+      setLog((prev) => ({ ...prev, deleteError: `(${error.message})` }))
+      return
+    } finally {
+      setIsDeletingLog(false)
+    }
+
+    if (result?.error) {
+      setLog((prev) => ({ ...prev, deleteError: describeAuthResult(result.error) }))
+      return
+    }
+
+    setLog((prev) => ({ ...prev, deleteError: '' }))
+    reloadLog()
+  }
   // 대신 처리가 끝나면 기록을 다시 불러온다.
   const actions = Object.fromEntries(Object.entries(rawActions).map(([name, action]) => [
     name,
@@ -549,7 +712,7 @@ export default function AdminPanel({ people, getPerson, actions: rawActions, loa
             </div>
           )}
 
-          <ActionLog log={log} onReload={reloadLog} />
+          <ActionLog log={log} onReload={reloadLog} onDelete={removeLog} isDeleting={isDeletingLog} />
         </div>
       </div>
     </div>

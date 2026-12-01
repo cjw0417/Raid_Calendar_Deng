@@ -25,6 +25,7 @@ import {
   checkIsAdmin,
   adminAccountAction,
   fetchAdminActions,
+  deleteAdminActions,
 } from './lib/memberApi'
 import {
   MobileTabIcon,
@@ -159,7 +160,7 @@ import {
   writeSidePanel,
 } from './lib/schedule'
 import UsageGuide from './features/guide/UsageGuide'
-import AdminPanel from './features/admin/AdminPanel'
+import AdminPanel, { AdminSlotAddForm } from './features/admin/AdminPanel'
 import './App.css'
 import './features/layout/pc-layout.css'
 import './features/layout/theme.css'
@@ -917,9 +918,11 @@ function App() {
   // 관리자가 다른 사람 이름으로 쓸 때(관리자 화면의 대신 처리)는 관리자 증명으로 보낸다. (DB의 admin_act가 다시 확인한다)
   const getWriteCredential = (nickname) => (
     isAdmin && nickname && !myCharacters.includes(nickname)
-      ? adminCredential(loggedInNickname.trim(), sessionPassword)
+      ? adminCredential(loggedInNickname.trim(), sessionPassword, adminNoteRef.current)
       : sessionPassword
   )
+  // 관리자가 명단에서 뺄 때 관리 기록에만 덧붙일 내용 (뺀 시간 · '출발 안 함'). 빼는 동안만 채운다.
+  const adminNoteRef = useRef(null)
   const selectedRaidLabel = profile.raidFocus ? getRaidLabel(profile.raidFocus) : ''
   const currentScheduleTarget = {
     raidName: selectedRaidLabel,
@@ -4300,9 +4303,110 @@ function App() {
     return ''
   }
 
+  // 관리자: 명단의 이름 옆 '빼기'로 그 사람의 이 시간 신청만 바로 뺀다. (2026-12-02 사용자 결정: 명단에서 바로 빼기)
+  // 반환값: 'before' 시작 전이라 누구나 뺄 수 있음 / 'no_show' 시작했지만 이 사람은 출발하지 않음 / null 뺄 수 없음
+  // 시작한 뒤에는 출발(준비 완료 · 출발 인원)하지 않은 사람만 빼고, 관리 기록에 '출발 안 함'으로 남긴다. (2026-12-02 사용자 결정)
+  const getAdminRemoveMode = (slot, nickname) => {
+    if (!isAdmin || (slot.weekStart ?? weekStartKey) !== weekStartKey) {
+      return null
+    }
+
+    if (getSlotStartDate(weekDates, slot.day, slot.time).getTime() > currentTime.getTime()) {
+      return 'before'
+    }
+
+    const hasDeparted = [1, 2].some((party) => (
+      raidRunByKey.get(getRaidRunKey({ ...slot, weekStart: weekStartKey, party }))?.rallyCheckins ?? []
+    ).includes(nickname))
+
+    return hasDeparted ? null : 'no_show'
+  }
+
+  const adminRemoveFromSlot = async (slot, nickname, mode = 'before') => {
+    const entry = raidSchedules.find((item) => (
+      item.nickname === nickname && item.attendance === '참'
+      && item.raidName === slot.raidName && item.difficulty === slot.difficulty && item.mode === slot.mode
+      && (item.dayTimeSelection?.[slot.day] ?? []).includes(slot.time)
+    ))
+
+    if (!entry || isSaving) {
+      return
+    }
+
+    let isRemoved = false
+    setIsSaving(true)
+    // 관리 기록에 어느 시간을 왜 뺐는지 남긴다. (Supabase 모드에서 admin_act의 기록에만 쓰인다)
+    adminNoteRef.current = { p_admin_slot: { day: slot.day, time: slot.time }, ...(mode === 'no_show' ? { p_admin_reason: 'no_show' } : {}) }
+
+    try {
+      isRemoved = await deleteScheduleSlot({ entry, day: slot.day, time: slot.time }, nickname)
+    } finally {
+      adminNoteRef.current = null
+      setIsSaving(false)
+    }
+
+    if (!isRemoved) {
+      return false
+    }
+
+    const slotText = `${slot.day}요일 ${formatTimeLabel(slot.time)} ${slot.raidName} ${slot.difficulty} ${slot.mode}`
+    // 되돌리기: 빼기 전 신청을 그대로 다시 저장한다. (1분 안이면 신청 순서도 그대로 돌아간다)
+    const undoRemove = async () => {
+      const info = { attendance: entry.attendance, className: entry.className, power: entry.power, leadReady: entry.leadReady }
+
+      if (await persistSchedule(nickname, info, entry, entry.dayTimeSelection, entry.slotSignedAt)) {
+        showToast(`${nickname}님을 ${slotText}에 다시 넣었어요.`, 'success', 'admin-remove')
+      }
+    }
+
+    showToast(
+      mode === 'no_show'
+        ? `출발하지 않은 ${nickname}님을 ${slotText}에서 뺐어요. 관리 기록에 '출발 안 함'으로 남겨요.`
+        : `${nickname}님을 ${slotText}에서 뺐어요.`,
+      'success',
+      'admin-remove',
+      { label: '되돌리기', onClick: undoRemove },
+    )
+    return true
+  }
+
+  // 관리자: 명단 아래 '이름으로 추가'. 레이드 페이지에 등록하지 않은 사람도 닉네임으로 이 시간에 넣는다. (2026-12-02 사용자 결정)
+  // 대신 신청과 같은 규칙(지난 시간 · 전투력 · 횟수 · 같은 시간 중복)으로 넣고, 알림의 취소로 되돌린다.
+  const renderAdminSlotAdd = (slot) => (
+    isAdmin && !isSlotClosedFor(slot.raidName, slot.day, slot.time) ? (
+      <AdminSlotAddForm
+        key={`admin-add-${slot.day}-${slot.time}-${slot.raidName}-${slot.difficulty}-${slot.mode}`}
+        slot={slot}
+        people={getAdminPeople().map((person) => person.nickname)}
+        getCharacter={(nickname) => getAdminPerson(nickname).character}
+        onAdd={(nickname, info) => adminActions.addSignup(nickname, info, { raidName: slot.raidName, difficulty: slot.difficulty, mode: slot.mode }, slot.day, slot.time)}
+        busy={isSaving}
+      />
+    ) : null
+  )
+
+  // 명단의 이름 옆 '빼기' 버튼 (관리자에게만). mode는 getAdminRemoveMode의 값
+  const renderAdminRemoveButton = (slot, nickname, mode) => (
+    <button
+      type="button"
+      className="admin-remove-button"
+      disabled={isSaving}
+      aria-label={`${nickname} ${slot.day}요일 ${formatTimeLabel(slot.time)} ${slot.raidName} ${slot.difficulty} ${slot.mode} 신청 빼기${mode === 'no_show' ? ' (출발 안 함)' : ''} (관리자)`}
+      title={mode === 'no_show'
+        ? '관리자: 출발하지 않은 사람을 이 시간에서 빼고 관리 기록에 출발 안 함으로 남겨요.'
+        : '관리자: 이 사람을 이 시간 신청에서 빼요. 알림에서 되돌릴 수 있어요.'}
+      onClick={(event) => {
+        event.stopPropagation()
+        adminRemoveFromSlot(slot, nickname, mode)
+      }}
+    >
+      빼기
+    </button>
+  )
+
   const adminActions = {
-    // 신청에서 한 시간만 빼기 · 한 레이드 신청 통째로 빼기 (알림의 되돌리기로 되돌릴 수 있다)
-    removeSlot: (slot) => deleteWithUndo({ entry: slot.entry, day: slot.day, time: slot.time }, slot.nickname),
+    // 신청에서 한 시간만 빼기 (명단의 '빼기'와 같다. 알림의 되돌리기로 되돌릴 수 있고, 관리 기록에 뺀 시간이 남는다)
+    removeSlot: (slot) => adminRemoveFromSlot(slot, slot.nickname, 'before'),
     removeAll: async (nickname) => {
       await clearSchedulesOf(nickname)
     },
@@ -4996,12 +5100,14 @@ function App() {
     })
     // 전날부터 시작 전까지는 이름에 참여 확정(✓) · 미확정(점선)을 표시한다. 배치를 바꾸는 중에는 뺀다.
     const showConfirmMarks = !isArranging && isConfirmMarkPhase(getSlotConfirmPhase(slot))
+    // 관리자는 이름 옆 '빼기'로 이 시간 신청에서 바로 뺄 수 있다. (시작 전은 누구나, 시작 뒤는 출발하지 않은 사람만. 배치를 바꾸는 중에는 뺀다)
+    const getRemoveMode = (nickname) => (isArranging ? null : getAdminRemoveMode(slot, nickname))
     const renderPill = (member, pillKey) => {
       const isConfirmed = showConfirmMarks && getMemberSlotStatus(slot, member.nickname) === 'confirmed'
-
-      return (
+      const removeMode = getRemoveMode(member.nickname)
+      const pill = (
       <span
-        key={`${pillKey}-${member.nickname}`}
+        key={removeMode ? undefined : `${pillKey}-${member.nickname}`}
         className={`time-member-pill ${isArranging ? 'is-arrangeable' : 'has-hover-tooltip'} ${pickedName === member.nickname ? 'is-picked' : ''}${showConfirmMarks ? (isConfirmed ? ' is-confirmed' : ' is-unconfirmed') : ''}`}
         title={showConfirmMarks ? (isConfirmed ? '참여 확정' : '미확정') : undefined}
         {...(isArranging ? getArrangePillProps(member) : getMemberPillProps(member))}
@@ -5020,6 +5126,13 @@ function App() {
         {!isArranging && <MemberTooltip member={member} ownerNickname={altOwnerByNickname.get(member.nickname)} />}
       </span>
       )
+
+      return removeMode ? (
+        <div key={`${pillKey}-${member.nickname}`} className="admin-removable">
+          {pill}
+          {renderAdminRemoveButton(slot, member.nickname, removeMode)}
+        </div>
+      ) : pill
     }
 
     return (
@@ -5058,11 +5171,19 @@ function App() {
               <span className="empty-raid-text">여기에 놓으면 대기</span>
             )}
           </div>
-        ) : waiting.length > 0 && (
+        ) : waiting.length > 0 && (waiting.some((member) => getRemoveMode(member.nickname)) ? (
+          // 관리자: 대기자도 한 사람씩 '빼기'를 누를 수 있게 이름을 한 줄씩 보여 준다.
+          <div className="party-waiting is-admin">
+            <span className="party-label">대기 {waiting.length}명</span>
+            <div className="time-member-list vertical">
+              {waiting.map((member) => renderPill(member, `${keyPrefix}-waiting`))}
+            </div>
+          </div>
+        ) : (
           <div className="party-waiting" title={waiting.map((member) => member.nickname).join(', ')}>
             대기 {waiting.length}명: {waiting.map((member) => member.nickname).join(', ')}
           </div>
-        )}
+        ))}
         {!isArranging && renderChangedLine(slot, [...arrangement.groups.flatMap((group) => group.members), ...waiting])}
       </>
     )
@@ -5160,9 +5281,13 @@ function App() {
   }
 
   // 요일별 현황의 사람 한 칸. rallyState: 준비 호출 중일 때 'checked' | 'waiting', confirmState: 참여 확정 표시를 보여 줄 때 'confirmed' | 'unconfirmed'
-  const renderDayRaidMember = (raidName) => (member, keyPrefix, rallyState, confirmState) => (
+  // removeSlot: 관리자가 이름 옆 '빼기'로 뺄 수 있는 시간대 (관리자가 아니면 null). 뺄 수 있는지는 사람마다 getAdminRemoveMode로 본다.
+  const renderDayRaidMember = (raidName, removeSlot = null) => (member, keyPrefix, rallyState, confirmState) => {
+    const memberKey = `${keyPrefix}-${member.nickname}-${member.className}`
+    const removeMode = removeSlot ? getAdminRemoveMode(removeSlot, member.nickname) : null
+    const chip = (
     <span
-      key={`${keyPrefix}-${member.nickname}-${member.className}`}
+      key={removeMode ? undefined : memberKey}
       className={`day-raid-member has-hover-tooltip ${member.leadReady === 'O' ? 'is-leader' : ''} ${rallyState ? `rally-${rallyState}` : ''} ${confirmState ? `is-${confirmState}` : ''}`}
       {...getMemberPillProps(member)}
     >
@@ -5184,13 +5309,24 @@ function App() {
       {renderEntriesLeft(raidName, member.nickname)}
       <MemberTooltip member={member} ownerNickname={altOwnerByNickname.get(member.nickname)} showLead />
     </span>
-  )
+    )
+
+    return removeMode ? (
+      <span key={memberKey} className="admin-removable">
+        {chip}
+        {renderAdminRemoveButton(removeSlot, member.nickname, removeMode)}
+      </span>
+    ) : chip
+  }
 
   // 요일별 현황의 시간 줄 하나: [시간 · 인원 수 · 직업 아이콘 · 참여(+)]. 가운데 목록과 PC 오른쪽 칸(펼친 시간대)이 함께 쓴다.
   //   forceOpen: 오른쪽 칸에서 항상 펼친 채로 보여 준다. idPrefix: 같은 줄이 두 곳에 있어도 id가 겹치지 않게 붙인다.
   // showMode: 요일별 현황처럼 같은 레이드의 트라이 · 반숙이상 줄이 한 묶음에 섞일 때 줄 앞에 공략 방식 배지를 붙인다.
   const renderDayRaidRow = ({ day, dayIndex, groupKey, raidName, difficulty, mode, timeMembers, members, time }, { forceOpen = false, idPrefix = '', showMode = false } = {}) => {
-    const renderMember = renderDayRaidMember(raidName)
+    const rowSlot = { weekStart: weekStartKey, day, time, raidName, difficulty, mode }
+    // 오른쪽 칸(forceOpen)은 이 명단을 숨기고 파티 보드로 보여 주므로 관리자 버튼은 보드에만 둔다. (같은 버튼이 두 벌 생기지 않게)
+    const isAdminRoster = isAdmin && !forceOpen
+    const renderMember = renderDayRaidMember(raidName, isAdminRoster ? rowSlot : null)
     const rowKey = `${groupKey}-${time}`
     const voters = timeMembers[time] ?? []
     // 리딩 가능자를 앞쪽에 두어 접힌 상태의 아이콘에도 먼저 보이게 한다.
@@ -5572,6 +5708,7 @@ function App() {
             {waitingPeople.map((member) => renderMember(member, `${rowKey}-overflow`, undefined, getConfirmState(member)))}
           </div>
         )}
+        {isExpanded && !isRowArranging && isAdminRoster && renderAdminSlotAdd(rowSlot)}
       </div>
     )
   }
@@ -6515,6 +6652,7 @@ function App() {
         {isArranging && renderArrangeHint()}
         {renderPartyBoard({ slot: run, arrangement, arrangerNickname: arranger, isArranging, keyPrefix: 'side-board' })}
         {isArranging && renderArrangeActions({ slot: run, arrangement, arrangerNickname: arranger })}
+        {!isArranging && renderAdminSlotAdd(run)}
         {myEntry && !hasStarted && !isArranging && (
           <button
             type="button"
@@ -6644,6 +6782,10 @@ function App() {
               </button>
             ))}
           </div>
+        </div>
+        {/* 공략 방식(트라이 · 반숙이상)은 레이드 탭 아래 한 줄에 따로 둔다. (2026-12-02 사용자 요청: 레이드 탭과 한 줄에 섞이지 않게) */}
+        <div className="party-compact-modes">
+          <span className="party-compact-modes-label">공략 방식</span>
           <div className="party-compact-tabs" role="tablist" aria-label="공략 방식 고르기">
             {modeOptions.map((mode) => (
               <button
@@ -7380,6 +7522,7 @@ function App() {
           getPerson={getAdminPerson}
           actions={adminActions}
           loadLog={() => fetchAdminActions(loggedInNickname.trim(), sessionPassword)}
+          deleteLog={(ids) => deleteAdminActions(loggedInNickname.trim(), sessionPassword, ids)}
           busy={isSaving || isAdjustingEntries || Boolean(savingRunKey)}
           isShared={isSharedMode}
           todayName={weekdayNames[weekDates.findIndex((date) => date.getTime() === todayStartTime)] ?? weekdayNames[0]}

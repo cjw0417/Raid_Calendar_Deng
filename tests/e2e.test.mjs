@@ -1947,6 +1947,24 @@ for (const device of ['pc', 'mobile']) {
   check('누르는 칸은 높이 44px 이상 (작은 칸 · 내 일정)', await page.evaluate(() => [...document.querySelectorAll('.week-compact-slot, .my-week-item')].every((el) => el.getBoundingClientRect().height >= 44)), true)
   await page.screenshot({ path: join(out, 'pc3-open.png') })
 
+  // 오른쪽 칸 안에서 휠로 끝까지 내리면 페이지도 이어서 내려가 칸의 맨 아래까지 화면에 들어온다.
+  // (2026-12-02 '내 일정 · 상세' 스크롤 문제: 칸이 상단 줄 아래에서 시작해 맨 아래가 화면 밖에 남았다)
+  const sideBox = await page.locator('.side-column').boundingBox()
+  await page.mouse.move(sideBox.x + sideBox.width / 2, 600)
+  for (let i = 0; i < 30; i += 1) {
+    await page.mouse.wheel(0, 200)
+    await page.waitForTimeout(30)
+  }
+  await page.waitForTimeout(300)
+  check('오른쪽 칸: 휠로 끝까지 내리면 페이지도 이어서 내려가 칸 맨 아래가 보임', await page.evaluate(() => {
+    const side = document.querySelector('.side-column')
+    return [side.scrollTop >= side.scrollHeight - side.clientHeight - 1, side.getBoundingClientRect().bottom <= window.innerHeight + 1]
+  }), [true, true])
+  await page.evaluate(() => {
+    window.scrollTo(0, 0)
+    document.querySelector('.side-column').scrollTop = 0
+  })
+
   // 오른쪽 칸에서 바로 참여 확정
   await page.locator('.side-slot .slot-confirm-bar button', { hasText: '참여 확정' }).click()
   await toast(page, '참여를 확정했어요')
@@ -2038,6 +2056,11 @@ for (const device of ['pc', 'mobile']) {
       await sized.page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
       await sized.page.evaluate(() => new Set([...document.querySelectorAll('.week-compact-day')].map((el) => Math.round(el.getBoundingClientRect().top))).size),
     ], [true, true, 1])
+    check(`${width}px: 주간 레이드 파티의 공략 방식(트라이 · 반숙이상)은 레이드 탭 아래 따로 한 줄`, await sized.page.evaluate(() => {
+      const raid = document.querySelector('[aria-label="레이드 고르기"]').getBoundingClientRect()
+      const mode = document.querySelector('.party-compact-modes').getBoundingClientRect()
+      return [mode.top >= raid.bottom, document.querySelector('.party-compact-modes-label').innerText]
+    }), [true, '공략 방식'])
     await sized.page.screenshot({ path: join(out, `pc3-${width}.png`) })
     await sized.context.close()
   }
@@ -2195,10 +2218,10 @@ for (const device of ['pc', 'mobile']) {
 
   // 빼기 → 되돌리기, 모두 빼기
   await panel.locator('.admin-slot').first().locator('button', { hasText: '빼기' }).click()
-  await waitToast(page, '시간을 삭제했어요')
+  await waitToast(page, '새회원님을 토요일 21:00 무스펠 보통 반숙이상에서 뺐어요')
   check('빼기: 새회원의 신청이 빠짐', await panel.locator('.admin-slot').count(), 0)
-  await page.locator('.toast-action', { hasText: '되돌리기' }).click()
-  await waitToast(page, '되돌렸어요')
+  await page.locator('.toast', { hasText: '새회원님을' }).locator('.toast-action').click()
+  await waitToast(page, '새회원님을 토요일 21:00 무스펠 보통 반숙이상에 다시 넣었어요')
   check('빼기 되돌리기: 다시 들어옴', await selectionOf(page, '새회원', '반숙이상'), { 토: ['21:00'] })
   page.once('dialog', (dialog) => dialog.accept())
   await panel.locator('.admin-remove-all').click()
@@ -2239,6 +2262,95 @@ for (const device of ['pc', 'mobile']) {
   await phone.context.close()
 }
 
+// ---------- 관리자: 명단의 이름 옆 '빼기'로 바로 빼기 (2026-12-02 사용자 결정) ----------
+{
+  const ADMINS = { 'raid-calendar-admins-v1': JSON.stringify([NICK]) }
+  const mine = sched(NICK, 0, { 토: ['21:00'] }, { id: 'rm-me' })
+  // 수요일 20:30: 수 19:00은 이미 시작했고(출발자만 출발), 금 21:00은 대상원까지 23명(대기 3명, 대상원은 가장 늦게 신청)이다.
+  const target = sched('대상원', 1, { 수: ['19:00'], 금: ['21:00'] }, { id: 'rm-target', slotSignedAt: { '금|21:00': '2026-12-23T19:30:00+09:00' } })
+  const departed = sched('출발자', 2, { 수: ['19:00'] }, { id: 'rm-departed' })
+  const schedules = [mine, target, departed, ...crowd]
+  const wedRun = { weekStart: '2026-12-23', day: '수', time: '19:00', raidName: '무스펠', difficulty: '보통', mode: '트라이', rallyCalledBy: '출발자', rallyCalledAt: THIS_WEEK, rallyCheckins: ['출발자'], gatheredAt: THIS_WEEK, cleared: null, clearedBy: null }
+  const runsStorage = { 'raid-calendar-raid-runs-v1': JSON.stringify([wedRun]) }
+  const FRI = '[id="week-slot-금-무스펠 / 보통 / 트라이-21:00"]'
+  const WED = '[id="week-slot-수-무스펠 / 보통 / 트라이-19:00"]'
+  const waitToast = (page, text) => page.waitForFunction((t) => [...document.querySelectorAll('.toast-message')].some((el) => el.innerText.includes(t)), text)
+  const selectionOf = async (page, nickname) => Object.fromEntries(Object.entries((await page.evaluate(() => JSON.parse(localStorage.getItem('raid-calendar-raid-schedules-v1')))).find((entry) => entry.nickname === nickname)?.dayTimeSelection ?? {}).filter(([, times]) => times.length > 0))
+
+  const plain = await open(LOCAL, { schedules, sidePanel: null, extraStorage: runsStorage })
+  await login(plain.page)
+  await plain.page.locator(FRI).click()
+  check('관리자가 아니면 명단에 빼기 · 이름으로 추가 없음, 대기는 한 줄 글자 그대로', [await plain.page.locator('.admin-remove-button').count(), await plain.page.locator('.admin-slot-add').count(), (await plain.page.locator('.side-party .party-waiting').innerText()).startsWith('대기 3명:')], [0, 0, true])
+  await plain.context.close()
+
+  const { page, context } = await open(LOCAL, { schedules, sidePanel: null, extraStorage: { ...ADMINS, ...runsStorage } })
+  await login(page)
+  await page.locator(FRI).click()
+  check('관리자: 시간대 상세 명단의 모든 이름 옆에 빼기 (대기 3명도 한 줄씩)', [await page.locator('.side-party .admin-remove-button').count(), await page.locator('.side-party .party-waiting.is-admin .admin-remove-button').count()], [23, 3])
+  // 오른쪽 칸 안에는 숨은 명단(펼친 줄)이 있어서, 거기에 관리자 버튼이 두 벌 생기지 않는지도 본다. (모두 보이는 44px 이상이어야 함)
+  check('관리자: 오른쪽 칸의 빼기 · 이름으로 추가 칸은 모두 보이고 44px 이상, 옆으로 넘치지 않음', await page.evaluate(() => {
+    const side = document.querySelector('.side-column')
+    return [...side.querySelectorAll('.admin-remove-button, .admin-slot-add input, .admin-slot-add button')].every((el) => el.getBoundingClientRect().height >= 44) && side.scrollWidth <= side.clientWidth
+  }), true)
+
+  // 이름으로 추가: 처음 보는 닉네임은 직업 · 전투력을 정해서, 이미 있는 사람은 저장된 정보로 넣는다.
+  const addForm = page.locator('.side-party .admin-slot-add')
+  await addForm.locator('input[aria-label="추가할 닉네임"]').fill('신규회원')
+  await addForm.locator('button[type="submit"]').click()
+  check('이름으로 추가: 처음 보는 닉네임은 직업을 먼저 고르게 함', await addForm.locator('.admin-error').innerText(), '처음 보는 닉네임이에요. 직업을 골라 주세요.')
+  await addForm.locator('.admin-field', { hasText: '직업' }).locator('select').selectOption('권성')
+  await addForm.locator('.admin-field', { hasText: '전투력' }).locator('input').fill('900')
+  await addForm.locator('button[type="submit"]').click()
+  await waitToast(page, '신규회원 대신 무스펠 보통 트라이 금요일 21:00 신청했어요')
+  check('이름으로 추가: 신규회원이 금 21:00 대기로 들어가고 입력칸은 비워짐', [await selectionOf(page, '신규회원'), (await page.locator('.side-party .party-waiting.is-admin').innerText()).includes('신규회원'), await addForm.locator('input[aria-label="추가할 닉네임"]').inputValue()], [{ 금: ['21:00'] }, true, ''])
+  await page.locator('.toast', { hasText: '신규회원 대신' }).locator('.toast-action').click()
+  await waitToast(page, '대신 신청을 취소했어요')
+  check('이름으로 추가 취소: 신규회원이 빠짐', await selectionOf(page, '신규회원'), {})
+  await addForm.locator('input[aria-label="추가할 닉네임"]').fill('대상원')
+  check('이름으로 추가: 아는 사람은 저장된 정보로', (await addForm.locator('.admin-note').innerText()).includes('(저장된 정보)로 넣어요'), true)
+  await addForm.locator('button[type="submit"]').click()
+  await waitToast(page, '대상원은 이미 금요일 21:00에 신청돼 있어요')
+  await page.locator('.side-party .admin-removable', { hasText: '대상원' }).locator('.admin-remove-button').click()
+  await waitToast(page, '대상원님을 금요일 21:00 무스펠 보통 트라이에서 뺐어요')
+  check('빼기: 대상원의 금 21:00만 빠지고 수 19:00은 그대로, 대기는 2명', [await selectionOf(page, '대상원'), await page.locator('.side-party .admin-removable', { hasText: '대상원' }).count(), await page.locator('.side-party .party-waiting.is-admin .admin-remove-button').count()], [{ 수: ['19:00'] }, 0, 2])
+  await page.screenshot({ path: join(out, 'pc-admin-remove.png') })
+  await page.locator('.toast', { hasText: '대상원님을' }).locator('.toast-action').click()
+  await waitToast(page, '대상원님을 금요일 21:00 무스펠 보통 트라이에 다시 넣었어요')
+  check('빼기 되돌리기: 다시 들어오고 신청 순서도 그대로 (대기 3번째)', [await selectionOf(page, '대상원'), (await page.locator('.side-party .party-waiting.is-admin .time-member-pill').last().innerText()).includes('대상원')], [{ 수: ['19:00'], 금: ['21:00'] }, true])
+  // 시작한 시간: 출발한 사람은 뺄 수 없고, 출발하지 않은 사람만 빼며 '출발 안 함'으로 알린다. 이름으로 추가는 없다.
+  await page.locator(WED).click()
+  check('시작한 시간: 출발하지 않은 사람에게만 빼기, 이름으로 추가 없음', [
+    await page.locator('.side-slot-head strong').innerText(),
+    await page.locator('.side-party .admin-remove-button').count(),
+    await page.locator('.side-party .admin-removable', { hasText: '출발자' }).count(),
+    await page.locator('.side-party .admin-slot-add').count(),
+  ], ['수요일 12/23 · 19:00', 1, 0, 0])
+  await page.locator('.side-party .admin-removable', { hasText: '대상원' }).locator('.admin-remove-button').click()
+  await waitToast(page, "출발하지 않은 대상원님을 수요일 19:00 무스펠 보통 트라이에서 뺐어요. 관리 기록에 '출발 안 함'으로 남겨요.")
+  check('출발 안 함으로 빼기: 대상원의 수 19:00이 빠짐', await selectionOf(page, '대상원'), { 금: ['21:00'] })
+  await context.close()
+
+  // 휴대폰: 이번 주 탭에서 줄을 펼치면 이름 옆에 빼기
+  const phone = await open(LOCAL, { schedules, viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, extraStorage: { ...ADMINS, ...runsStorage } })
+  await login(phone.page)
+  await phone.page.locator('.mobile-tab', { hasText: '이번 주' }).tap()
+  await phone.page.locator('.mobile-day-tabs[data-section="day"] .mobile-day-tab', { hasText: '금' }).tap()
+  const row = phone.page.locator('[id="day-raid-row-금-무스펠 / 보통 / 트라이-21:00"]')
+  await row.locator('.day-raid-time-toggle').tap()
+  check('모바일 이번 주: 펼친 명단의 이름 옆에 빼기, 아래에 이름으로 추가, 가로로 넘치지 않음', [
+    await row.locator('.day-raid-members .admin-remove-button').count(),
+    await row.locator('.admin-slot-add').count(),
+    await phone.page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+    await row.evaluate((el) => [...el.querySelectorAll('.admin-remove-button, .admin-slot-add input, .admin-slot-add button')].every((item) => item.getBoundingClientRect().height >= 44)),
+  ], [23, 1, true, true])
+  await row.locator('.admin-removable', { hasText: '대상원' }).locator('.admin-remove-button').tap()
+  await waitToast(phone.page, '대상원님을 금요일 21:00')
+  check('모바일: 빼기', await selectionOf(phone.page, '대상원'), { 수: ['19:00'] })
+  await row.locator('.admin-removable').first().scrollIntoViewIfNeeded()
+  await phone.page.screenshot({ path: join(out, 'm-admin-remove.png') })
+  await phone.context.close()
+}
+
 // ---------- 관리자 대신 처리: Supabase 모드는 관리자 비밀번호로 admin_act · admin_account를 부른다 (가짜 Supabase) ----------
 {
   const toRow = (e) => ({ id: e.id, nickname: e.nickname, raid_name: e.raidName, difficulty: e.difficulty, mode: e.mode, days: e.days, times: e.times, day_time_selection: e.dayTimeSelection, attendance: e.attendance, class_name: e.className, power: e.power, lead_ready: e.leadReady, updated_at: e.updatedAt })
@@ -2256,19 +2368,30 @@ for (const device of ['pc', 'mobile']) {
     else if (rpcName === 'admin_act') body = JSON.stringify({ statuses: [{ week_start: '2026-12-23', day: '금', time: '21:00', raid_name: '무스펠', difficulty: '보통', mode: '트라이', nickname: '대상원', status: 'confirmed' }] })
     else if (rpcName === 'admin_account') body = '"ok"'
     else if (rpcName === 'admin_recent_actions') body = JSON.stringify({ actions: [
+      { id: 3, admin_nickname: NICK, target_nickname: '노쇼원', action: 'member_delete_schedule', params: { p_nickname: '노쇼원', p_raid_name: '무스펠', p_difficulty: '보통', p_mode: '트라이', p_admin_slot: { day: '수', time: '19:00' }, p_admin_reason: 'no_show' }, result: { ok: true }, created_at: '2026-12-23T20:20:00+09:00' },
       { id: 2, admin_nickname: NICK, target_nickname: '대상원', action: 'member_set_slot_status', params: { p_nickname: '대상원', p_day: '금', p_time: '21:00', p_raid_name: '무스펠', p_difficulty: '보통', p_mode: '트라이', p_action: 'confirm' }, result: { ok: true }, created_at: '2026-12-23T20:10:00+09:00' },
       { id: 1, admin_nickname: NICK, target_nickname: '대상원', action: 'member_save_schedule', params: { p_nickname: '대상원', p_schedule: { raid_name: '무스펠', difficulty: '보통', mode: '반숙이상', day_time_selection: { 토: ['21:00'] } } }, result: { error: 'time_conflict' }, created_at: '2026-12-23T20:05:00+09:00' },
     ] })
+    else if (rpcName === 'admin_delete_actions') body = JSON.stringify({ deleted: 1 })
     else if (url.includes('/rest/v1/raid_schedules')) body = JSON.stringify([targetRow])
     return route.fulfill({ status: 200, headers, contentType: 'application/json', body })
   })
   const { page, context } = await open(REMOTE, { routes, members: [], extraStorage: { 'raid-calendar-login-v1': NICK, 'raid-calendar-saved-password-v1': PW } })
   await page.locator('.admin-open-button').click()
   await page.locator('.admin-log li').first().waitFor()
-  check('이번 주 관리 기록: 시각 · 누가 → 누구 · 무엇을, 안 된 일은 까닭', (await page.locator('.admin-log li').allInnerTexts()).map((text) => text.replace(/\s+/g, ' ')), [
-    `12/23(수) 20:10 ${NICK} → 대상원 · 금 21:00 무스펠 보통 트라이 참여 확정`,
-    `12/23(수) 20:05 ${NICK} → 대상원 · 무스펠 보통 반숙이상 신청 저장 (토 21:00) 안 됨 · 같은 레이드를 같은 시간에 신청한 다른 캐릭터가 있어요.`,
+  check('이번 주 관리 기록: 시각 · 누가 → 누구 · 무엇을, 출발 안 함 · 안 된 일은 까닭', (await page.locator('.admin-log li').allInnerTexts()).map((text) => text.replace(/\s+/g, ' ').trim()), [
+    `12/23(수) 20:20 ${NICK} → 노쇼원 · 수 19:00 무스펠 보통 트라이 빼기 · 출발 안 함 지우기`,
+    `12/23(수) 20:10 ${NICK} → 대상원 · 금 21:00 무스펠 보통 트라이 참여 확정 지우기`,
+    `12/23(수) 20:05 ${NICK} → 대상원 · 무스펠 보통 반숙이상 신청 저장 (토 21:00) 안 됨 · 같은 레이드를 같은 시간에 신청한 다른 캐릭터가 있어요. 지우기`,
   ])
+  // 관리 기록 지우기: 한 건 · 모두 (지우기 전에 묻는다)
+  page.once('dialog', (dialog) => dialog.accept())
+  await page.locator('.admin-log li').first().locator('.admin-log-delete').click()
+  for (let tries = 0; tries < 30 && !calls.some((call) => call.name === 'admin_delete_actions'); tries += 1) await page.waitForTimeout(100)
+  page.once('dialog', (dialog) => dialog.accept())
+  await page.locator('.admin-log-clear').click()
+  for (let tries = 0; tries < 30 && calls.filter((call) => call.name === 'admin_delete_actions').length < 2; tries += 1) await page.waitForTimeout(100)
+  check('관리 기록 지우기: 한 건은 그 번호로, 모두 지우기는 번호 없이 (관리자 비밀번호로)', calls.filter((call) => call.name === 'admin_delete_actions').map((call) => [call.params.p_ids, call.params.p_admin_password === PW]), [[[3], true], [null, true]])
   await page.locator('section', { has: page.locator('#admin-log-title') }).screenshot({ path: join(out, 'pc-admin-log.png') })
   const logCalls = () => calls.filter((call) => call.name === 'admin_recent_actions')
   check('관리 기록은 관리자 비밀번호로 불러옴', [logCalls()[0]?.params.p_admin_nickname, logCalls()[0]?.params.p_admin_password === PW], [NICK, true])
