@@ -1,7 +1,10 @@
-/* 색 단계: 바깥(페이지)에서 안쪽(누르는 칸)으로 갈수록 밝아진다. 모바일에서 칸이 묻히지 않게 하는 게 목적. */
+/* 색 (2026-12-01 사용자 결정): 처음 앱의 색(남회색 면 · 보라 강조)을 그대로 쓰고, 바탕만 아주 짙게(#0f1118).
+   (밝은 노랑 · 브라운 · 남색 팔레트를 해 본 뒤 "기존 색으로, 배경은 #000000" → "배경이 잘 어울렸으면" 순서로,
+    검정 대신 칸과 같은 남회색 계열의 가장 짙은 색으로 정했다)
+   면 단계: 바탕에서 안쪽(누르는 칸)으로 갈수록 밝아진다. 모바일에서 칸이 묻히지 않게 하는 게 목적. */
 :root {
-  --bg-page: #1a1e27;
-  --bg-shell: #1e222c;
+  --bg-page: #0f1118;
+  --bg-shell: #0f1118;
   --bg-panel: #222632;
   --bg-section: #292d3b;
   --bg-card: #2e3342;
@@ -12,6 +15,10 @@
   --bg-inset: #1d212b;
   --bg-void: #171b24;
   --bg-tooltip: #151922;
+  /* 입력칸 (처음 앱과 같은 칸 색) */
+  --bg-input: #383e50;
+  /* 바탕 위에 바로 놓이는 글자 (머리 제목 등) */
+  --on-page: #edf5ff;
 
   /* 테두리는 은은하게 두고, 구분은 면 색 차이로 한다 (선이 밝으면 화면이 날카로워 보인다) */
   --line-faint: #2f3443;
@@ -24,6 +31,14 @@
   --accent-deep: #7379d5;
   --accent-glow: rgba(136, 141, 231, 0.35);
   --accent-2: #4cc9f0;
+  /* 새로 만든 화면(PC 세 칸 · 사용 가이드)이 쓰는 값. 처음 앱에서 같은 뜻으로 쓰던 색이다. */
+  --accent-soft: rgba(129, 136, 234, 0.17);
+  --on-accent: #ffffff;
+  --lead: #ff4d4f;
+  --ok: #5ee0aa;
+  --warn: #ffd27a;
+  --bad: #ff9b9b;
+  --info: #9cc9ff;
 
   --text: #f1f3fc;
   --text-muted: #b6bdd2;
@@ -45,9 +60,7 @@ html {
 body {
   margin: 0;
   min-height: 100vh;
-  background:
-    radial-gradient(circle at top, rgba(113, 129, 227, 0.13), transparent 32%),
-    linear-gradient(180deg, var(--bg-page) 0%, #1e222d 100%);
+  background: var(--bg-page);
   color: var(--text);
 }
 

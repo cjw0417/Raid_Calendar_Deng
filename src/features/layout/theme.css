@@ -1,0 +1,21 @@
+/* 색 보정. App.css 뒤에 불러와 덮어쓴다.
+   색은 처음 앱의 색 그대로이고 바탕만 #000000이다. 여기에는 새 화면에 필요한 것만 둔다. */
+
+/* 요일 칸이 좁아도 '무스펠 보 통'처럼 낱말 중간에서 끊기지 않게 한다 */
+.week-compact-slot {
+  word-break: keep-all;
+}
+
+/* 앱 테두리는 검정 바탕에서 은은하게 */
+.app-shell {
+  border-color: var(--line-faint);
+}
+
+/* 키보드로 고른 곳이 보이게 한다 */
+button:focus-visible,
+[role='button']:focus-visible,
+input:focus-visible,
+select:focus-visible {
+  outline: 2px solid var(--accent-line);
+  outline-offset: 2px;
+}

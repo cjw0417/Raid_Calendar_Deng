@@ -77,22 +77,25 @@ for (const url of [LOCAL, REMOTE]) {
 
 const browser = await chromium.launch({ channel: 'chrome', headless: true })
 
-async function open(url, { schedules = [], members = [memberRow], extraStorage = {}, viewport = { width: 1440, height: 900 }, hasTouch = false, isMobile = false, now = NOW, routes = null, showGuide = false } = {}) {
+// sidePanel: PC 오른쪽 칸(시간대 상세)의 처음 상태. 기본은 예전 화면과 같은 동작(자세히 보기, 오른쪽 칸 접힘 → 줄은 그 자리에서 펼쳐짐)으로 두고,
+//            새 기본 동작(간단히 보기, 시간대 상세가 열려 있음)을 보는 테스트만 null을 넘겨 저장 값 없이 시작한다.
+async function open(url, { schedules = [], members = [memberRow], extraStorage = {}, viewport = { width: 1440, height: 900 }, hasTouch = false, isMobile = false, now = NOW, routes = null, showGuide = false, sidePanel = { open: false, view: 'full' } } = {}) {
   const context = await browser.newContext({ locale: 'ko-KR', timezoneId: 'Asia/Seoul', viewport, hasTouch, isMobile })
   await context.route('**/*', (route) => {
     const requestUrl = route.request().url()
     return requestUrl.startsWith('http://localhost:') ? route.continue() : route.abort()
   })
   if (routes) await routes(context)
-  await context.addInitScript(({ schedules, members, credentials, extraStorage, showGuide }) => {
+  await context.addInitScript(({ schedules, members, credentials, extraStorage, showGuide, sidePanel }) => {
     if (sessionStorage.getItem('seeded')) return
     sessionStorage.setItem('seeded', '1')
     if (!showGuide) localStorage.setItem('raid-calendar-mobile-guide-v1', '1')
+    if (sidePanel) localStorage.setItem('raid-calendar-side-panel-v1', JSON.stringify(sidePanel))
     localStorage.setItem('raid-calendar-raid-schedules-v1', JSON.stringify(schedules))
     localStorage.setItem('raid-calendar-members-v1', JSON.stringify(members))
     localStorage.setItem('raid-calendar-credentials-v1', JSON.stringify(credentials))
     Object.entries(extraStorage).forEach(([key, value]) => localStorage.setItem(key, value))
-  }, { schedules, members, credentials, extraStorage, showGuide })
+  }, { schedules, members, credentials, extraStorage, showGuide, sidePanel })
   const page = await context.newPage()
   page.on('pageerror', (error) => { failures += 1; console.log('FAIL 페이지 오류:', error.message) })
   await page.clock.setFixedTime(new Date(now))
@@ -391,7 +394,9 @@ const toastText = (page) => page.locator('.toast').allInnerTexts().then((texts) 
   const mine = sched(NICK, 0, { 금: ['21:00'], 토: ['21:00'], 일: ['21:00'] }, { id: 'mine' })
   const { page, context } = await open(LOCAL, { schedules: [...crowd, mine], viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
   await login(page)
-  check('모바일: 첫 화면은 내 신청이 있는 요일', await page.locator('.day-raid-summary-panel .mobile-day-tab.active span').first().innerText(), '금')
+  check('모바일: 신청이 있으면 홈에서 시작', await page.locator('.mobile-tab.active span').innerText(), '홈')
+  await page.locator('.mobile-tab', { hasText: '이번 주' }).tap()
+  check('모바일: 이번 주 탭은 내 신청이 있는 요일부터', await page.locator('.day-raid-summary-panel .mobile-day-tab.active span').first().innerText(), '금')
   check('모바일: 이번 주 화면은 하루만 표시', await page.locator('.day-raid-card:visible').count(), 1)
   await page.locator('.mobile-tab', { hasText: '파티' }).tap()
   await page.waitForTimeout(200)
@@ -448,16 +453,39 @@ const toastText = (page) => page.locator('.toast').allInnerTexts().then((texts) 
   await page.locator('.mobile-guide .primary-button').tap()
   check('모바일: 사용법 닫힘', await page.locator('.mobile-guide').count(), 0)
   check('모바일: 사용법을 봤다고 기억', await page.evaluate(() => localStorage.getItem('raid-calendar-mobile-guide-v1')), '1')
+  // 메뉴의 '사용 가이드': 화면 그림에 번호를 붙이고 같은 번호로 설명하는 자세한 안내
   await page.locator('.mobile-menu-button').tap()
-  await page.locator('.mobile-nav-actions button', { hasText: '사용법' }).tap()
-  check('모바일: 메뉴에서 사용법 다시 보기', await page.locator('.mobile-guide').count(), 1)
-  await page.locator('.mobile-guide .primary-button').tap()
+  await page.locator('.mobile-nav-actions button', { hasText: '사용 가이드' }).tap()
+  check('모바일: 메뉴에서 사용 가이드 열기 (메뉴는 닫힘)', [await page.locator('.usage-guide').count(), await page.locator('.mobile-nav-drawer').count()], [1, 0])
+  check('사용 가이드: 8개 장 + 자주 묻는 것, 바로가기도 같은 수', [await page.locator('.usage-guide .ug-chapter').count(), await page.locator('.usage-guide-nav button').count()], [9, 9])
+  check('사용 가이드: 장마다 그림의 번호와 설명의 번호가 같음', await page.evaluate(() => [...document.querySelectorAll('.ug-sheet')].map((sheet) => {
+    const pins = new Set([...sheet.querySelectorAll('.ug-figure .ug-pin')].map((el) => el.textContent))
+    const steps = sheet.querySelectorAll('.ug-steps > li').length
+    return pins.size === steps && [...pins].every((n) => Number(n) >= 1 && Number(n) <= steps)
+  })), Array(8).fill(true))
+  check('사용 가이드 모바일: 화면을 꽉 채우고 가로로 넘치지 않음', await page.evaluate(() => {
+    const guide = document.querySelector('.usage-guide').getBoundingClientRect()
+    const body = document.querySelector('.usage-guide-body')
+    return [Math.round(guide.width) === window.innerWidth, Math.round(guide.height) === window.innerHeight, body.scrollWidth <= body.clientWidth]
+  }), [true, true, true])
+  check('사용 가이드 모바일: 누르는 칸은 44px 이상', await page.evaluate(() => [...document.querySelectorAll('.usage-guide-nav button, .usage-guide-close')].every((el) => el.getBoundingClientRect().height >= 44)), true)
+  await page.screenshot({ path: join(out, 'm-guide.png') })
+  await page.locator('.usage-guide-nav button', { hasText: '참여 확정' }).tap()
+  await page.waitForFunction(() => document.querySelector('.usage-guide-nav button.active')?.innerText === '참여 확정')
+  check('사용 가이드: 바로가기를 누르면 그 장으로 이동', await page.evaluate(() => {
+    const body = document.querySelector('.usage-guide-body').getBoundingClientRect()
+    const chapter = document.querySelector('[data-chapter="confirm"]').getBoundingClientRect()
+    return Math.abs(chapter.top - body.top) < 60
+  }), true)
+  await page.screenshot({ path: join(out, 'm-guide-confirm.png') })
+  await page.locator('.usage-guide-close').tap()
+  check('사용 가이드: 닫기', await page.locator('.usage-guide').count(), 0)
   await page.reload()
   await login(page)
   check('모바일: 다음 로그인에는 사용법 안 나옴', await page.locator('.mobile-guide').count(), 0)
 
   // 탭 이름
-  check('모바일: 탭 이름', await page.locator('.mobile-tab span').allInnerTexts(), ['신청', '이번 주', '파티', '인원'])
+  check('모바일: 탭 이름', await page.locator('.mobile-tab span').allInnerTexts(), ['홈', '이번 주', '파티', '신청', '인원'])
   check('모바일: 신청이 없으면 빈 카드 숨김', await page.locator('.next-raid-card:visible').count(), 0)
   check('모바일: 고칠 수 없는 닉네임 칸 없음', await page.locator('#nickname').count(), 0)
   check('모바일: 8열 시간표 대신 시간 버튼', [await page.locator('.time-pick-grid').count(), (await page.locator('.mobile-time-button').count()) > 0], [0, true])
@@ -569,6 +597,17 @@ const toastText = (page) => page.locator('.toast').allInnerTexts().then((texts) 
   await login(page)
   const activeTab = () => page.locator('.mobile-tab.active span').innerText()
 
+  // 홈: 신청이 있으면 홈에서 시작. 지금 할 일(준비 확인 요청)과 내 이번 주 일정이 있고, 다른 탭 위의 카드는 홈에서는 안 겹친다.
+  check('모바일 홈: 신청이 있으면 홈에서 시작', await activeTab(), '홈')
+  check('모바일 홈: 지금 할 일에 준비 확인 요청 카드, 내 이번 주 일정 2건', [
+    await page.locator('.mobile-home .my-todo .next-raid-card').count(),
+    await page.locator('.mobile-home .my-week-item').count(),
+    await page.locator('.summary-grid').count(),
+  ], [1, 2, 0])
+  await page.screenshot({ path: join(out, 'm-home.png') })
+  await page.locator('.mobile-tab', { hasText: '이번 주' }).tap()
+  check('모바일: 급할 때(준비 확인 중)는 다른 탭 위에도 내 다음 레이드 카드', [await page.locator('.next-raid-card').count(), await page.locator('.mobile-home').count()], [1, 0])
+
   // 뒤로 가기
   check('뒤로 가기: 시작 탭', await activeTab(), '이번 주')
   await page.locator('.mobile-tab', { hasText: '파티' }).tap()
@@ -594,10 +633,10 @@ const toastText = (page) => page.locator('.toast').allInnerTexts().then((texts) 
   check('뒤로 가기: 버튼으로 닫은 뒤 한 번에 이전 탭으로', await activeTab(), '이번 주')
 
   await page.locator('.mobile-menu-button').tap()
-  await page.locator('.mobile-nav-actions button', { hasText: '사용법' }).tap()
-  check('뒤로 가기: 메뉴에서 연 사용법 표시', await page.locator('.mobile-guide').count(), 1)
+  await page.locator('.mobile-nav-actions button', { hasText: '사용 가이드' }).tap()
+  check('뒤로 가기: 메뉴에서 연 사용 가이드 표시', await page.locator('.usage-guide').count(), 1)
   await page.goBack()
-  check('뒤로 가기: 사용법이 닫힘', await page.locator('.mobile-guide').count(), 0)
+  check('뒤로 가기: 사용 가이드가 닫힘', await page.locator('.usage-guide').count(), 0)
 
   // 추천 접기
   check('추천: 기본은 접힘', await page.locator('.recommend-list').count(), 0)
@@ -610,7 +649,7 @@ const toastText = (page) => page.locator('.toast').allInnerTexts().then((texts) 
   // 터치 크기와 입력칸 글자 크기를 네 탭에서 모두 잰다.
   await page.locator('.mobile-tab', { hasText: '신청' }).tap()
   await page.locator('.mobile-day-tabs[data-section="form"] .mobile-day-tab', { hasText: '금' }).tap()
-  for (const name of ['신청', '이번 주', '파티', '인원']) {
+  for (const name of ['홈', '신청', '이번 주', '파티', '인원']) {
     await page.locator('.mobile-tab', { hasText: name }).tap()
     await page.waitForTimeout(100)
     const small = await page.evaluate(() => {
@@ -917,6 +956,8 @@ for (const device of ['pc', 'mobile']) {
     ...(isPhone ? { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true } : {}),
   })
   await login(page)
+  // 모바일은 신청이 있으면 홈에서 시작하므로 이번 주 탭으로 간다.
+  if (isPhone) await page.locator('.mobile-tab', { hasText: '이번 주' }).tap()
   const press = (locator) => (isPhone ? locator.tap() : locator.click())
   const row = page.locator('[id="day-raid-row-수-에라쿠스 유적 / 1단계 / 트라이-20:00"]')
   const add = row.locator('[aria-label="20:00 클리어 1회 추가"]')
@@ -1048,6 +1089,8 @@ for (const device of ['pc', 'mobile']) {
   })
   await login(page)
   const press = (locator) => (isPhone ? locator.tap() : locator.click())
+  // 모바일은 신청이 있으면 홈에서 시작하므로 이번 주 탭으로 간다.
+  if (isPhone) await press(page.locator('.mobile-tab', { hasText: '이번 주' }))
   const row = page.locator('[id="day-raid-row-수-에라쿠스 유적 / 1단계 / 트라이-20:00"]')
   check(`${device} 겹침 정리: 출발 전에는 묻지 않음`, await page.locator('.overlap-notice').count(), 0)
   await press(row.locator('.day-raid-rally-button', { hasText: '이 인원으로 시작' }))
@@ -1066,7 +1109,8 @@ for (const device of ['pc', 'mobile']) {
   await page.waitForFunction(() => document.querySelector('.day-raid-clear-count .day-raid-run-label')?.innerText === '클리어 1회')
   check(`${device} 시작: 고른 사람만 차감`, await row.locator('.day-raid-clear-entry').evaluateAll((items) => Object.fromEntries(items.map((item) => [item.firstChild.textContent, item.querySelector('.entries-left-badge').innerText]))), { [NICK]: '4/5', 출발2: '4/5', 출발3: '4/5', 출발4: '4/5', 출발5: '5/5', 대기6: '4/5' })
 
-  // 같은 시간 무스펠 신청을 뺄지 묻는다.
+  // 같은 시간 무스펠 신청을 뺄지 묻는다. (모바일은 홈의 지금 할 일에 뜬다)
+  if (isPhone) await press(page.locator('.mobile-tab', { hasText: '홈' }))
   check(`${device} 겹침 정리: 출발하면 같은 시간 다른 신청을 물음`, (await page.locator('.overlap-notice p').innerText()).includes('무스펠 어려움 반숙이상'))
   check(`${device} 다음 레이드 카드: 같은 시간이면 출발한 레이드 먼저`, (await page.locator('.next-raid-card strong').first().innerText()).includes('에라쿠스 유적 1단계'))
   await page.locator('.overlap-notice').screenshot({ path: join(out, `${device}-overlap.png`) })
@@ -1140,16 +1184,18 @@ for (const device of ['pc', 'mobile']) {
   const mine = sched(NICK, 0, { 금: ['21:00'] }, { id: 'mine', power: '700~800k' })
   const { page, context } = await open(LOCAL, { schedules: [...crowd, mine], viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
   await login(page)
+  // 홈: 리셋까지 남은 시간과 내 이번 주 일정. (급하지 않을 때는 다른 탭 위에 요약 줄 · 카드를 띄우지 않는다)
+  check('모바일 홈: 리셋 · 내 일정', [(await page.locator('.mobile-home-reset').innerText()).includes('6일 3시간 후'), (await page.locator('.mobile-home .my-week-item').first().innerText()).includes('금 21:00 무스펠 보통')], [true, true])
   await page.locator('.mobile-tab', { hasText: '신청' }).tap()
-  check('모바일 배치: 신청 화면은 리셋 · 다음 레이드 한 줄', [await page.locator('.summary-strip').count(), await page.locator('.next-raid-card').count()], [1, 0])
-  check('모바일 배치: 한 줄 내용', [(await page.locator('.summary-strip-item').innerText()).includes('6일 3시간 후'), (await page.locator('.summary-strip-next').innerText()).includes('금 21:00 무스펠 보통')], [true, true])
+  check('모바일 배치: 급하지 않으면 신청 화면 위에 요약 줄 · 카드 없음', [await page.locator('.summary-strip').count(), await page.locator('.next-raid-card').count()], [0, 0])
   const firstTime = await page.locator('.mobile-time-button').first().boundingBox()
   const tabbar = await page.locator('.mobile-tabbar').boundingBox()
   check('모바일 배치: 시간 버튼이 첫 화면에', firstTime.y + firstTime.height <= tabbar.y)
   console.log(`INFO 모바일 첫 시간 버튼 y=${Math.round(firstTime.y)} (수정 전 862), 하단 탭 y=${Math.round(tabbar.y)}`)
   await page.screenshot({ path: join(out, 'm-form-compact.png') })
-  await page.locator('.summary-strip-next').tap()
-  check('모바일 배치: 다음 레이드를 누르면 이번 주 화면으로', [await page.locator('.mobile-tab.active span').innerText(), await page.locator('.next-raid-card').count()], ['이번 주', 1])
+  await page.locator('.mobile-tab', { hasText: '홈' }).tap()
+  await page.locator('.mobile-home .my-week-item').first().tap()
+  check('모바일 홈: 내 일정을 누르면 이번 주 화면의 그 시간이 펼쳐짐', [await page.locator('.mobile-tab.active span').innerText(), await page.locator('[id="day-raid-row-금-무스펠 / 보통 / 트라이-21:00"]').evaluate((el) => el.classList.contains('expanded'))], ['이번 주', true])
 
   await page.locator('.mobile-tab', { hasText: '파티' }).tap()
   await page.locator('.mobile-day-tabs[data-section="calendar"] .mobile-day-tab', { hasText: '금' }).tap()
@@ -1227,6 +1273,11 @@ for (const device of ['pc', 'mobile']) {
     ...(isPhone ? { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true } : {}),
   })
   const press = (locator) => (isPhone ? locator.tap() : locator.click())
+  // 모바일은 신청이 있으면 홈에서 시작하므로 이번 주 탭으로 간다.
+  if (isPhone) {
+    await page.waitForSelector('.app-shell')
+    await press(page.locator('.mobile-tab', { hasText: '이번 주' }))
+  }
   const addButton = page.locator('[aria-label="20:00 클리어 1회 추가"]:visible').first()
   await addButton.waitFor()
   await page.screenshot({ path: join(out, `${device}-drop-before.png`) })
@@ -1497,7 +1548,7 @@ for (const device of ['pc', 'mobile']) {
   }))
   const slotOf = (nickname, day, status) => ({ weekStart: '2026-12-02', day, time: '21:00', raidName: '무스펠', difficulty: '보통', mode: '트라이', nickname, status })
   const statuses = [slotOf('확정A', '일', 'confirmed'), slotOf('확정B', '일', 'confirmed'), slotOf('변경D', '일', 'changed')]
-  // 어제(목) 21:00 파티가 출발할 때 미확정C가 출발 명단에 없었다 (미확정 노쇼)
+  // 예전 버전이 남긴 위반 기록(noShows · lateChange)이 저장돼 있어도 화면에는 나오지 않아야 한다. (일정 위반은 없앴다)
   const thuRun = { weekStart: '2026-12-02', day: '목', time: '21:00', raidName: '무스펠', difficulty: '보통', mode: '트라이', party: 1, rallyCalledBy: '확정A', rallyCalledAt: WEEK, rallyCheckins: ['확정A'], gatheredAt: WEEK, cleared: null, clearedBy: null, noShows: ['미확정C'] }
   const { page, context } = await open(LOCAL, {
     now: '2026-12-04T15:00:00+09:00',
@@ -1507,6 +1558,10 @@ for (const device of ['pc', 'mobile']) {
   await login(page)
   const pendingItems = () => page.locator('.confirm-needed-item .confirm-needed-slot').allInnerTexts().then((list) => list.map((text) => text.replace(/\s+/g, ' ')))
   check('확정: 받는 중인 내 시간대만 위에 (월요일은 아직, 금요일은 마감)', await pendingItems(), ['일 21:00 무스펠 보통 · 트라이 · 금 24:00까지', '일 22:00 무스펠 보통 · 트라이 · 금 24:00까지'])
+  check('내 파티 일정 변경 알림: 같은 시간대의 다른 사람 변경', (await page.locator('.party-change-item .party-change-slot').allInnerTexts()).map((text) => text.replace(/\s+/g, ' ')), ['일 21:00 무스펠 보통 · 트라이 · 변경D님 일정 변경 · 지금 4/10'])
+  await page.locator('.party-change-notice').screenshot({ path: join(out, 'pc-party-change.png') })
+  await page.locator('.party-change-item button', { hasText: '확인' }).click()
+  check('내 파티 일정 변경 알림: 확인하면 사라지고 기억', [await page.locator('.party-change-notice').count(), await page.evaluate(() => JSON.parse(localStorage.getItem('raid-calendar-change-seen-v1')).length)], [0, 1])
   const sunRow = page.locator('[id="day-raid-row-일-무스펠 / 보통 / 트라이-21:00"]')
   check('확정: 시간 줄에 확정 인원', await sunRow.locator('.slot-confirm-count').innerText(), '확정 2/4')
   check('확정: 내 시간 줄에 확정 버튼과 마감 시각', [await sunRow.locator('.slot-confirm-state').innerText(), await sunRow.locator('.slot-confirm-bar button').allInnerTexts()], ['참여 확정 필요 · 금 24:00까지', ['참여 확정', '일정 변경']])
@@ -1539,7 +1594,7 @@ for (const device of ['pc', 'mobile']) {
   check('일정 변경 되돌리기: 신청이 다시 들어가고 줄에서 빠짐', [(await mySel())['일'], await page.locator('[id="calendar-slot-일-22:00"] .slot-changed').count()], [['21:00', '22:00'], 0])
 
   // 마감 뒤(금 22:00은 목 24:00 마감) 새로 신청하면 자동 확정
-  check('미확정 노쇼: 이름 옆에 위반 표시', await sunCell.locator('.time-member-pill', { hasText: '미확정C' }).locator('.violation-badge').innerText(), '위반 1')
+  check('일정 위반 없앰: 예전 노쇼 기록이 있어도 이름 옆에 표시 없음', [await sunCell.locator('.time-member-pill', { hasText: '미확정C' }).count(), await page.locator('.violation-badge').count()], [1, 0])
   await page.locator('[aria-label="금요일 22:00"]').click()
   await page.locator('.member-actions .primary-button').click()
   await page.waitForFunction(() => [...document.querySelectorAll('.toast')].some((el) => el.innerText.includes('저장했어요')))
@@ -1548,18 +1603,12 @@ for (const device of ['pc', 'mobile']) {
   const fri22Row = page.locator('[id="day-raid-row-금-무스펠 / 보통 / 트라이-22:00"]')
   check('자동 확정: 내 시간 줄에 확정됨 · 일정 변경만', [await fri22Row.locator('.slot-confirm-state').innerText(), await fri22Row.locator('.slot-confirm-bar button').allInnerTexts()], ['✓ 참여 확정', ['일정 변경']])
   await fri22Row.locator('.slot-change-button').click()
-  check('확정 후 마감 뒤 일정 변경: 위반 경고 팝업', (await page.locator('.late-change-modal h3').innerText()), '확정을 바꾸면 위반으로 남아요')
-  await page.locator('.late-change-modal').screenshot({ path: join(out, 'pc-late-change.png') })
-  await page.locator('.late-change-modal button', { hasText: '일정 변경' }).click()
   await page.waitForFunction(() => [...document.querySelectorAll('.toast-message')].some((t) => t.innerText.includes('빠졌어요')))
-  check('확정 후 일정 변경: 위반으로 저장', await page.evaluate((nick) => JSON.parse(localStorage.getItem('raid-calendar-slot-status-v1')).some((s) => s.nickname === nick && s.day === '금' && s.time === '22:00' && s.status === 'changed' && s.lateChange), NICK), true)
-  check('확정 후 일정 변경: 내 이름에도 위반 표시', await sunRow.locator('.day-raid-member', { hasText: NICK }).locator('.violation-badge').innerText(), '위반 1')
+  check('확정 후 마감 뒤 일정 변경: 묻지 않고 바로 변경', [await page.locator('.late-change-modal').count(), await page.evaluate((nick) => JSON.parse(localStorage.getItem('raid-calendar-slot-status-v1')).some((s) => s.nickname === nick && s.day === '금' && s.time === '22:00' && s.status === 'changed'), NICK)], [0, true])
+  check('확정 후 일정 변경: 위반으로 저장하지 않음', await page.evaluate((nick) => JSON.parse(localStorage.getItem('raid-calendar-slot-status-v1')).some((s) => s.nickname === nick && 'lateChange' in s), NICK), false)
+  check('확정 후 일정 변경: 이름 옆에 위반 표시 없음', [await sunRow.locator('.day-raid-member', { hasText: NICK }).count(), await page.locator('.violation-badge').count()], [1, 0])
   await pcTab(page, '클리어')
-  check('이번 주 일정 위반 목록', (await page.locator('.violation-list li').allInnerTexts()).map((text) => text.replace(/\s+/g, ' ')), [
-    '미확정C 미확정 노쇼 목요일 21:00 · 무스펠 보통 · 트라이',
-    `${NICK} 확정 후 일정 변경 금요일 22:00 · 무스펠 보통 · 트라이`,
-  ])
-  await page.locator('.violation-summary').screenshot({ path: join(out, 'pc-violations.png') })
+  check('클리어 탭: 일정 위반 목록 없음', [await page.locator('.clear-summary').count(), await page.locator('.violation-summary').count(), await page.locator('.violation-list').count()], [1, 0, 0])
   await context.close()
 
   // 초기화 직후(수 · 목 레이드): 수 00:00부터 시작 2시간 전까지
@@ -1575,6 +1624,33 @@ for (const device of ['pc', 'mobile']) {
   check('PC: 로그인 화면에 휴대폰 안내 없음', await page.locator('.remember-hint').count(), 0)
   await login(page)
   check('PC: 사용법 팝업 없음', await page.locator('.mobile-guide').count(), 0)
+  // PC: 앱 이름 옆의 '사용 가이드' 버튼과 도움말(?) 안의 링크로 연다. 그림 옆에 번호 설명이 나란히 보인다.
+  check('PC: 사용 가이드 버튼은 앱 이름(그루 레기온의 설원 스케줄) 바로 옆', await page.evaluate(() => {
+    const button = document.querySelector('.usage-guide-open')
+    const title = document.querySelector('.topbar h1').getBoundingClientRect()
+    const rect = button.getBoundingClientRect()
+    return Boolean(button.closest('.topbar-title')) && rect.left >= title.right && rect.left - title.right < 40 && !button.closest('.user-header-actions')
+  }), true)
+  await page.locator('.usage-guide-open').click()
+  check('PC: 상단 버튼으로 사용 가이드 열기', await page.locator('.usage-guide').count(), 1)
+  check('PC 사용 가이드: 그림과 설명이 나란히', await page.evaluate(() => {
+    const sheet = document.querySelector('.ug-sheet')
+    const figure = sheet.querySelector('.ug-figure').getBoundingClientRect()
+    const steps = sheet.querySelector('.ug-steps').getBoundingClientRect()
+    return steps.left >= figure.right && Math.abs(steps.top - figure.top) < 4
+  }), true)
+  check('PC 사용 가이드: 직업 아이콘이 깨지지 않음', await page.evaluate(() => [...document.querySelectorAll('.usage-guide img')].every((img) => img.complete && img.naturalWidth > 0)), true)
+  await page.locator('.usage-guide').screenshot({ path: join(out, 'pc-guide.png') })
+  await page.locator('.usage-guide-nav button', { hasText: '준비 확인' }).click()
+  await page.waitForFunction(() => document.querySelector('.usage-guide-nav button.active')?.innerText === '준비 확인')
+  await page.locator('.usage-guide').screenshot({ path: join(out, 'pc-guide-rally.png') })
+  await page.keyboard.press('Escape')
+  check('PC 사용 가이드: Esc로 닫힘', await page.locator('.usage-guide').count(), 0)
+  check('PC: 글 도움말(?) 버튼은 없앰 (사용 가이드로 대신)', await page.locator('button', { hasText: /^\?$/ }).count(), 0)
+  await page.locator('.usage-guide-open').click()
+  check('PC: 다시 열기', await page.locator('.usage-guide').count(), 1)
+  await page.locator('.usage-guide-done').click()
+  check('PC 사용 가이드: 맨 아래 닫기 버튼', await page.locator('.usage-guide').count(), 0)
   check('PC: 레이드 선택은 접지 않음', [await page.locator('.target-summary').count(), await page.locator('[aria-label="레이드"] button').count()], [0, 5])
   // 초월 레이드는 난이도가 1~3단계. 성역 레이드로 돌아가면 난이도를 다시 고르게 비운다.
   await page.locator('[aria-label="레이드"] button', { hasText: '에라쿠스 유적' }).click()
@@ -1796,6 +1872,193 @@ for (const device of ['pc', 'mobile']) {
   check('members의 옛 시간은 신청으로 안 나옴', await ghostPage.page.locator('[id="calendar-slot-토-20:00"] .slot-count').count(), 0)
   await ghostPage.context.close()
 }
+
+// ---------- PC 화면 (개편 설계서 P-01): 왼쪽(지금 할 일 · 내 일정 · 신청) → 가운데 이번 주(간단히) → 오른쪽 시간대 상세(처음부터 열려 있고 닫기로 접음) ----------
+{
+  const FRI_SLOT = '[id="week-slot-금-무스펠 / 보통 / 트라이-21:00"]'
+  const SAT22_SLOT = '[id="week-slot-토-무스펠 / 보통 / 트라이-22:00"]'
+  const toast = (page, text) => page.waitForFunction((t) => [...document.querySelectorAll('.toast-message')].some((el) => el.innerText.includes(t)), text)
+  const columns = (page) => page.evaluate(() => {
+    const [my, center, side] = ['.my-column', '.calendar-panel', '.side-column'].map((selector) => document.querySelector(selector).getBoundingClientRect())
+    return { inRow: my.right <= center.left && center.right <= side.left && Math.abs(my.top - center.top) < 4 && Math.abs(side.top - center.top) < 4, center: Math.round(center.width) }
+  })
+  // 수요일 20:30. 금 21:00은 수 13:00부터 확정을 받는 중이고, 토요일은 목 13:00부터라 아직 받기 전이다.
+  const mine = sched(NICK, 0, { 금: ['21:00'], 토: ['21:00'] }, { id: 'pc3-me', slotSignedAt: { '금|21:00': '2026-12-23T08:00:00+09:00' } })
+  const partner = sched('파트너', 1, { 토: ['21:00', '22:00'] }, { id: 'pc3-partner' })
+  // 저장해 둔 설정 없이 시작한다 (처음 온 PC와 같은 상태). 보통 노트북 폭인 1440px.
+  const { page, context } = await open(LOCAL, { schedules: [mine, partner, ...crowd], sidePanel: null })
+  await login(page)
+
+  check('PC: 내 칸 → 가운데 → 오른쪽 칸이 왼쪽부터 나란히 (1440px)', (await columns(page)).inRow, true)
+  check('PC: 가로로 넘치지 않음', await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true)
+  check('오른쪽 칸: 처음부터 열려 있고 내 일정 · 상세, 닫기 버튼이 있음', [
+    await page.locator('.side-body').isVisible(),
+    await page.locator('.side-title').innerText(),
+    (await page.locator('.side-close-button').innerText()).includes('닫기'),
+    await page.locator('.side-open-button').count(),
+  ], [true, '내 일정 · 상세', true, 0])
+  check('오른쪽 칸 순서: 지금 할 일 → 내 이번 주 일정 → 시간대 상세', await page.evaluate(() => {
+    const [todo, week, slot] = ['.side-column .my-todo', '.side-column .my-schedule', '.side-column .side-slot'].map((selector) => document.querySelector(selector)?.getBoundingClientRect())
+    return Boolean(todo && week && slot) && todo.bottom <= week.top && week.bottom <= slot.top
+  }), true)
+  check('왼쪽 칸(신청)은 스크롤 없이 한 화면에 다 보임 (1440×900)', await page.evaluate(() => {
+    const column = document.querySelector('.my-column')
+    const rect = column.getBoundingClientRect()
+    return column.scrollHeight <= column.clientHeight + 1 && rect.top >= 0 && rect.bottom <= window.innerHeight
+  }), true)
+  check('오른쪽 칸: 내 가장 가까운 레이드를 보여 줌', await page.locator('.side-slot-head strong').innerText(), '금요일 12/25 · 21:00')
+  check('오른쪽 칸: 진행 단계, 확정을 받는 중이면 확정이 지금 단계', [await page.locator('ol.slot-stages li').allInnerTexts(), await page.locator('ol.slot-stages li.is-current').innerText()], [['확정', '준비 확인', '출발', '클리어'], '확정'])
+  check('오른쪽 칸: 공대 · A/B 배치에 이름이 보임', (await page.locator('.side-party .time-member-pill').count()) >= 20, true)
+  check('오른쪽 칸: 확정 버튼과 이 시간 신청 빼기', [await page.locator('.side-slot .slot-confirm-bar button').allInnerTexts(), await page.locator('.side-leave-button').innerText()], [['참여 확정', '일정 변경'], '이 시간 신청 빼기'])
+  check('신청 폼은 왼쪽 칸에, 가운데보다 왼쪽에 있음', await page.evaluate(() => {
+    const form = document.querySelector('.form-panel')
+    const center = document.querySelector('.calendar-panel').getBoundingClientRect()
+    return Boolean(form.closest('.my-column')) && form.getBoundingClientRect().right <= center.left
+  }), true)
+  check('간단히 보기: 골라 둔 레이드는 한 줄로, 내 신청 목록은 접혀 있음', [
+    (await page.locator('.my-column .target-summary strong').innerText()).replace(/\s+/g, ' '),
+    await page.locator('.my-column .saved-schedule-item').count(),
+    await page.locator('.saved-schedule-toggle').innerText(),
+  ], ['무스펠 · 보통 · 트라이', 0, '보기 ▾'])
+  check('오른쪽 칸에는 신청 폼이 없음', await page.locator('.side-column .form-panel').count(), 0)
+  check('가운데: 작은 칸으로 된 화면만 보임 (자세한 요일 카드 · 큰 파티 표는 숨김)', [
+    await page.locator('.week-compact').isVisible(),
+    await page.locator('.party-compact').isVisible(),
+    await page.locator('.day-raid-summary-panel').isVisible(),
+    await page.locator('.calendar-grid').isVisible(),
+  ], [true, true, false, false])
+  check('가운데: 요일 일곱 칸이 한 줄, 오늘은 수요일', [
+    await page.evaluate(() => new Set([...document.querySelectorAll('.week-compact-day')].map((el) => Math.round(el.getBoundingClientRect().top))).size),
+    await page.locator('.week-compact-day').count(),
+    (await page.locator('.week-compact-day.is-today .week-compact-day-head').innerText()).replace(/\s+/g, ' '),
+  ], [1, 7, '수오늘 12/23'])
+  check('가운데: 오른쪽 칸에 펼친 시간대만 표시', [await page.locator('.week-compact-slot.is-selected').count(), await page.locator(FRI_SLOT).evaluate((el) => el.classList.contains('is-selected'))], [1, true])
+  check('가운데: 작은 칸에 시간 · 인원 · 레이드 · 내 시간', (await page.locator(FRI_SLOT).innerText()).replace(/\s+/g, ' '), '21:00 20/20 +3 무스펠 보통 트라이 내 시간')
+  check('가운데: 파티 표는 인원 수만, 펼친 칸을 표시', [await page.locator('[id="party-cell-금-21:00"]').innerText(), await page.locator('.party-compact-cell.is-selected').count(), await page.locator('[id="party-cell-토-22:00"]').innerText()], ['20/20 +3', 1, '1/10'])
+  check('오른쪽 칸: 지금 할 일(확정 1건)', [await page.locator('.side-column .my-todo h2').innerText(), await page.locator('.my-count').innerText(), await page.locator('.my-todo .confirm-needed-item').count()], ['지금 할 일', '1', 1])
+  check('오른쪽 칸: 내 이번 주 일정을 가까운 순서로, 상태와 함께', (await page.locator('.my-week-item').allInnerTexts()).map((text) => text.replace(/\s+/g, ' ')), [
+    '금 21:00 무스펠 보통 20/20 +3 · 1공대 A파티 미확정 확정 준비 확인 출발 클리어',
+    '토 21:00 무스펠 보통 2/10 · A파티 목 13:00부터 확정',
+  ])
+  check('상단: 리셋까지 남은 시간', (await page.locator('.topbar-reset').innerText()).replace(/\s+/g, ' '), '리셋 6일 3시간 후')
+  check('누르는 칸은 높이 44px 이상 (작은 칸 · 내 일정)', await page.evaluate(() => [...document.querySelectorAll('.week-compact-slot, .my-week-item')].every((el) => el.getBoundingClientRect().height >= 44)), true)
+  await page.screenshot({ path: join(out, 'pc3-open.png') })
+
+  // 오른쪽 칸에서 바로 참여 확정
+  await page.locator('.side-slot .slot-confirm-bar button', { hasText: '참여 확정' }).click()
+  await toast(page, '참여를 확정했어요')
+  check('오른쪽 칸에서 참여 확정: 지금 할 일에서 사라지고 내 일정에 확정함', [
+    await page.locator('.my-todo .confirm-needed-item').count(),
+    await page.locator('.my-empty').first().innerText(),
+    await page.locator('.my-week-item').first().locator('.my-week-status').innerText(),
+  ], [0, '지금 할 일이 없어요.', '확정함'])
+
+  // 가운데의 작은 칸 · 파티 표 칸 · 왼쪽 내 일정을 누르면 오른쪽 칸이 그 시간대로 바뀐다
+  await page.locator(SAT22_SLOT).click()
+  check('작은 칸을 누르면 오른쪽 칸에 그 시간대', [await page.locator('.side-slot-head strong').innerText(), await page.locator(SAT22_SLOT).evaluate((el) => el.classList.contains('is-selected')), await page.locator('.week-compact-slot.is-selected').count()], ['토요일 12/26 · 22:00', true, 1])
+  check('신청하지 않은 시간대: 오른쪽 칸에 참여 버튼, 신청 빼기는 없음', [await page.locator('.side-slot .join-slot-button').innerText(), await page.locator('.side-leave-button').count()], ['+ 참여', 0])
+  await page.locator('[id="party-cell-금-21:00"]').click()
+  check('파티 표 칸을 누르면 오른쪽 칸에 그 시간대', await page.locator('.side-slot-head strong').innerText(), '금요일 12/25 · 21:00')
+  await page.locator('.my-week-item', { hasText: '토 21:00' }).click()
+  check('내 일정을 누르면 오른쪽 칸에 그 시간대', [await page.locator('.side-slot-head strong').innerText(), await page.locator('.my-week-item.is-selected').count()], ['토요일 12/26 · 21:00', 1])
+  check('오른쪽 칸: 옆으로 스크롤되지 않음', await page.evaluate(() => {
+    const side = document.querySelector('.side-column')
+    return side.scrollWidth <= side.clientWidth
+  }), true)
+  await page.locator('.side-party .party-column + .party-column .time-member-pill').first().hover()
+  await page.waitForTimeout(250)
+  check('오른쪽 칸: B 파티 이름의 설명도 칸 안에 뜸', await page.evaluate(() => {
+    const side = document.querySelector('.side-column').getBoundingClientRect()
+    const tip = [...document.querySelectorAll('.side-party .member-hover-tooltip')].find((el) => getComputedStyle(el).visibility === 'visible')
+    const rect = tip?.getBoundingClientRect()
+    return Boolean(rect) && rect.left >= side.left && rect.right <= side.right
+  }), true)
+
+  // 이 시간 신청 빼기 → 되돌리기
+  await page.locator('.side-leave-button').click()
+  await toast(page, '시간을 삭제했어요')
+  check('이 시간 신청 빼기: 내 일정에서 빠짐', await page.locator('.my-week-item').count(), 1)
+  await page.locator('.toast-action', { hasText: '되돌리기' }).click()
+  await toast(page, '되돌렸어요')
+  check('신청 빼기 되돌리기: 내 일정에 다시 나옴', await page.locator('.my-week-item').count(), 2)
+
+  // 닫기: 칸이 접히고 가운데가 넓어지며, 다시 여는 버튼이 남는다
+  const widthOpen = (await columns(page)).center
+  await page.locator('.side-close-button').click()
+  check('닫기: 오른쪽 칸이 접히고 다시 여는 버튼이 남음', [await page.locator('.side-body').count() > 0, (await page.locator('.side-open-button').innerText()).replace(/\s+/g, ' ')], [false, '‹ 상세 열기'])
+  check('닫기: 가운데가 넓어짐', (await columns(page)).center > widthOpen + 250, true)
+  check('닫은 상태를 이 기기에 기억', await page.evaluate(() => JSON.parse(localStorage.getItem('raid-calendar-side-panel-v1')).open), false)
+  check('닫으면 지금 할 일이 왼쪽 칸 맨 위로 옮겨 옴', [await page.locator('.my-column .my-todo').count(), await page.locator('.my-todo').count()], [1, 1])
+  await page.screenshot({ path: join(out, 'pc3-closed.png') })
+  await page.reload()
+  await login(page)
+  check('다시 접속해도 닫힌 채로', [await page.locator('.side-body').count() > 0, await page.locator('.side-open-button').count()], [false, 1])
+  await page.locator(SAT22_SLOT).click()
+  check('닫힌 채로 작은 칸을 누르면 오른쪽 칸이 다시 열림', [await page.locator('.side-body').isVisible(), await page.locator('.side-slot-head strong').innerText()], [true, '토요일 12/26 · 22:00'])
+  await page.locator('.side-close-button').click()
+  await page.locator('.side-open-button').click()
+  check('상세 열기 버튼으로 다시 열기', [await page.locator('.side-body').isVisible(), await page.locator('.side-open-button').count(), await page.evaluate(() => JSON.parse(localStorage.getItem('raid-calendar-side-panel-v1')).open)], [true, 0, true])
+
+  // 신청은 왼쪽 칸에서 한다. 오른쪽 칸에는 '+ 신청 추가' 같은 신청 버튼을 두지 않는다. (왼쪽 칸이 늘 보여서 필요 없다)
+  check('오른쪽 칸에 신청 추가 버튼 없음', await page.locator('.side-column button', { hasText: '신청 추가' }).count(), 0)
+  await page.locator('.saved-schedule-toggle').click()
+  check('내 신청 목록 보기: 펼치면 수정 · 삭제가 보임', [await page.locator('.my-column .form-panel .saved-schedule-item').count(), await page.locator('.saved-schedule-toggle').innerText()], [1, '접기 ▴'])
+  await page.locator('.saved-schedule-toggle').click()
+  // 골라 둔 레이드는 '변경'으로 펼치고, 고르는 동안에는 접히지 않으며, '한 줄로 접기'로 다시 접는다
+  await page.locator('.my-column .target-summary button', { hasText: '변경' }).click()
+  await page.locator('[aria-label="공략 방식"] button', { hasText: '반숙이상' }).click()
+  check('신청할 레이드: 고치는 동안에는 펼친 채로', await page.locator('[aria-label="레이드"] button').count(), 5)
+  await page.locator('[aria-label="공략 방식"] button', { hasText: '트라이' }).click()
+  await page.locator('.character-collapse-button', { hasText: '한 줄로 접기' }).click()
+  check('신청할 레이드: 한 줄로 접기', (await page.locator('.my-column .target-summary strong').innerText()).replace(/\s+/g, ' '), '무스펠 · 보통 · 트라이')
+  await page.screenshot({ path: join(out, 'pc3-form.png') })
+
+  // 자세히 보기: 가운데에서 이름까지 펼쳐 보는 예전 화면으로 바꿀 수 있고, 고른 것을 기억한다
+  await page.locator('.pc-view-toggle').click()
+  check('자세히 보기: 요일 카드와 큰 파티 표가 보이고 작은 칸은 없음', [
+    await page.locator('.day-raid-summary-panel').isVisible(),
+    await page.locator('.calendar-grid').isVisible(),
+    await page.locator('.week-compact').count(),
+    await page.locator('.pc-view-toggle').innerText(),
+    await page.evaluate(() => JSON.parse(localStorage.getItem('raid-calendar-side-panel-v1')).view),
+  ], [true, true, 0, '간단히 보기', 'full'])
+  await page.locator('.pc-view-toggle').click()
+  check('간단히 보기로 돌아오기', [await page.locator('.week-compact').isVisible(), await page.locator('.day-raid-summary-panel').isVisible()], [true, false])
+  await context.close()
+
+  // 좁은 PC(1280px)에서도 세 칸이 나란히, 넓은 PC(1920px)에서도 같다
+  for (const width of [1280, 1920]) {
+    const sized = await open(LOCAL, { schedules: [mine, partner, ...crowd], viewport: { width, height: 900 }, sidePanel: null })
+    await login(sized.page)
+    check(`${width}px: 세 칸이 나란히 · 가로로 넘치지 않음 · 요일 일곱 칸 한 줄`, [
+      (await columns(sized.page)).inRow,
+      await sized.page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+      await sized.page.evaluate(() => new Set([...document.querySelectorAll('.week-compact-day')].map((el) => Math.round(el.getBoundingClientRect().top))).size),
+    ], [true, true, 1])
+    await sized.page.screenshot({ path: join(out, `pc3-${width}.png`) })
+    await sized.context.close()
+  }
+
+  // 이번 주 신청이 없는 사람: 왼쪽에 신청 폼이 바로 보이고, 오른쪽 칸은 사람이 가장 많이 모인 시간을 보여 준다
+  const blank = await open(LOCAL, { schedules: crowd, sidePanel: null })
+  await login(blank.page)
+  check('신청이 없으면 왼쪽 신청 폼이 보이고 오른쪽은 가장 모인 시간', [await blank.page.locator('.my-column .form-panel').isVisible(), await blank.page.locator('.side-slot-head strong').innerText()], [true, '금요일 12/25 · 21:00'])
+  check('신청이 없으면 할 일도 내 일정도 비어 있음', await blank.page.locator('.my-empty').allInnerTexts(), ['지금 할 일이 없어요.', '이번 주 남은 신청이 없어요. 왼쪽 내 레이드 신청에서 시간을 골라 주세요.'])
+  await blank.context.close()
+
+  // 세 칸이 안 들어가는 폭(1100px): 왼쪽(신청)은 그대로, 오른쪽에 시간대 상세가 위 · 이번 주 현황이 아래
+  const narrow = await open(LOCAL, { schedules: [mine, partner, ...crowd], viewport: { width: 1100, height: 900 }, sidePanel: null })
+  await login(narrow.page)
+  check('1100px: 왼쪽 칸 오른쪽에 상세가 위, 현황이 아래', await narrow.page.evaluate(() => {
+    const [my, center, side] = ['.my-column', '.calendar-panel', '.side-column'].map((selector) => document.querySelector(selector).getBoundingClientRect())
+    return my.right <= side.left && my.right <= center.left && side.bottom <= center.top + 1 && document.documentElement.scrollWidth <= window.innerWidth
+  }), true)
+  await narrow.page.locator(SAT22_SLOT).click()
+  await narrow.page.waitForFunction(() => document.querySelector('.side-slot').getBoundingClientRect().top >= -1)
+  check('1100px: 아래의 칸을 누르면 위의 상세가 화면에 들어오도록 올라감', [await narrow.page.locator('.side-slot-head strong').innerText(), await narrow.page.evaluate(() => document.querySelector('.side-slot').getBoundingClientRect().top < window.innerHeight)], ['토요일 12/26 · 22:00', true])
+  await narrow.context.close()
+}
+
 
 await browser.close()
 console.log(failures ? `\n실패 ${failures}건` : '\n모두 통과')

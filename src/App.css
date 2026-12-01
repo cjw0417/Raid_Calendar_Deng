@@ -346,46 +346,6 @@ select.login-input {
   color: #f2f5ff;
 }
 
-.help-toggle {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 26px;
-  height: 26px;
-  border-radius: 999px;
-  border: 1px solid var(--line);
-  background: var(--bg-control);
-  color: #dfe9ff;
-  font-weight: 800;
-  cursor: pointer;
-}
-
-.help-toggle.small {
-  width: 22px;
-  height: 22px;
-  font-size: 0.7rem;
-}
-
-.help-panel {
-  margin: -8px 0 14px;
-  padding: 12px 14px;
-  border-radius: 12px;
-  background: var(--bg-section);
-  border: 1px solid var(--line-faint);
-  color: #dfe8ff;
-  font-size: 0.8rem;
-  line-height: 1.6;
-}
-
-.help-panel.compact {
-  margin-top: 0;
-  margin-bottom: 12px;
-}
-
-.help-panel p {
-  margin: 0;
-}
-
 .panel-header-title-wrap {
   display: flex;
   align-items: center;
@@ -2357,7 +2317,7 @@ input::placeholder {
     bottom: 0;
     z-index: 60;
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(5, minmax(0, 1fr));
     gap: 4px;
     padding: 6px 10px calc(6px + env(safe-area-inset-bottom, 0px));
     background: rgba(30, 34, 44, 0.96);
@@ -2402,10 +2362,12 @@ input::placeholder {
   }
 
   /* 햄버거 메뉴에서 고른 영역만 보여준다 (data-section이 없는 요소는 항상 보임) */
+  .app-shell[data-mobile-section='home'] [data-section]:not([data-section='home']),
   .app-shell[data-mobile-section='form'] [data-section]:not([data-section='form']),
   .app-shell[data-mobile-section='day'] [data-section]:not([data-section='day']),
   .app-shell[data-mobile-section='calendar'] [data-section]:not([data-section='calendar']),
   .app-shell[data-mobile-section='members'] [data-section]:not([data-section='members']),
+  .app-shell[data-mobile-section='home'] .calendar-panel,
   .app-shell[data-mobile-section='form'] .calendar-panel {
     display: none;
   }
@@ -4790,12 +4752,6 @@ input::placeholder {
 
 /* 모바일 터치 영역: 손가락으로 누르는 것은 40px 이상으로 맞춘다 */
 @media (max-width: 640px) {
-  .help-toggle,
-  .help-toggle.small {
-    width: 40px;
-    height: 40px;
-  }
-
   .next-raid-link,
   .text-link-button,
   .mobile-time-head .text-link-button {
@@ -6443,82 +6399,27 @@ input::placeholder {
   font-size: 0.78rem;
 }
 
-/* ---------- 일정 위반 (이번 주, 기록 · 표시만) ---------- */
-.violation-badge {
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  margin-left: 4px;
-  padding: 0 5px;
-  border-radius: 999px;
-  background: rgba(255, 107, 107, 0.18);
-  border: 1px solid rgba(255, 107, 107, 0.45);
-  color: #ffb3b3;
-  font-size: 0.56rem;
-  font-weight: 800;
-  line-height: 1.5;
-  vertical-align: middle;
+/* 내 파티 일정 변경 알림 (확정 필요 목록과 같은 모양, 색만 다르게) */
+.confirm-needed.party-change-notice {
+  border-color: rgba(152, 159, 231, 0.55);
+  background: rgba(152, 159, 231, 0.08);
 }
 
-.slot-changed .is-late-change {
-  color: #ffb3b3;
-}
-
-.violation-list {
-  display: grid;
-  gap: 6px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.violation-list li {
+.party-change-item {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px 8px;
-  padding: 7px 10px;
-  border-radius: 10px;
-  background: rgba(255, 107, 107, 0.06);
-  border: 1px solid rgba(255, 107, 107, 0.22);
-  font-size: 0.78rem;
-}
-
-.violation-type {
-  padding: 1px 7px;
-  border-radius: 999px;
-  font-size: 0.66rem;
-  font-weight: 800;
-  background: rgba(255, 107, 107, 0.18);
-  color: #ffb3b3;
-}
-
-.violation-type.is-late_change {
-  background: rgba(255, 210, 122, 0.16);
-  color: #ffd27a;
-}
-
-.violation-slot {
-  color: var(--text-muted);
-}
-
-.violation-summary {
-  margin-top: 16px;
-  padding-top: 12px;
+  justify-content: space-between;
+  gap: 6px 10px;
+  padding-top: 8px;
   border-top: 1px solid var(--line-faint);
 }
 
-.violation-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 4px 8px;
-  margin: 0 0 8px;
-  font-size: 0.9rem;
+.party-change-slot {
+  min-width: 0;
+  font-size: 0.8rem;
 }
 
-.violation-head small {
+.party-change-slot small {
   color: var(--text-muted);
-  font-size: 0.7rem;
-  font-weight: 600;
 }

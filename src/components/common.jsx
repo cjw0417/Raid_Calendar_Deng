@@ -8,6 +8,7 @@ import {
 // 모바일 하단 탭 아이콘
 export function MobileTabIcon({ id }) {
   const paths = {
+    home: 'M4 11l8-7 8 7 M6 9.5V20h12V9.5 M10 20v-5h4v5',
     form: 'M5 4h14v16H5z M9 9h6 M9 13h6 M9 17h3',
     day: 'M4 6h16 M4 12h16 M4 18h10',
     calendar: 'M4 5h16v15H4z M4 10h16 M9 5v15 M15 5v15',

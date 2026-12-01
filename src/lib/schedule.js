@@ -330,8 +330,6 @@ export function normalizeSlotStatus(entry) {
     mode: entry.mode,
     nickname: entry.nickname,
     status: entry.status,
-    // 확정해 놓고 마감 뒤에 일정 변경했는지 (일정 위반)
-    lateChange: Boolean(entry.late_change ?? entry.lateChange),
     updatedAt: entry.updated_at ?? entry.updatedAt ?? null,
   }
 }
@@ -347,11 +345,11 @@ export function replaceSlotStatuses(list, slot, statuses) {
   return [...list.filter((entry) => getSlotLayoutKey(entry) !== slotKey), ...statuses]
 }
 
-// 한 사람의 상태를 바꾼다. status가 null이면 지운다. lateChange: 확정 후 마감 뒤 일정 변경(위반)인지
-export function setSlotStatusEntry(list, slot, nickname, status, lateChange = false) {
+// 한 사람의 상태를 바꾼다. status가 null이면 지운다.
+export function setSlotStatusEntry(list, slot, nickname, status) {
   const key = getSlotStatusKey({ ...slot, nickname })
   const rest = list.filter((entry) => getSlotStatusKey(entry) !== key)
-  return status ? [...rest, { ...slot, nickname, status, lateChange, updatedAt: new Date().toISOString() }] : rest
+  return status ? [...rest, { ...slot, nickname, status, updatedAt: new Date().toISOString() }] : rest
 }
 
 const SLOT_STATUS_STORAGE_KEY = 'raid-calendar-slot-status-v1'
@@ -576,13 +574,17 @@ export const SAVED_PASSWORD_STORAGE_KEY = 'raid-calendar-saved-password-v1'
 export const RAID_RUNS_STORAGE_KEY = 'raid-calendar-raid-runs-v1'
 // 모바일 첫 사용 안내를 본 기기
 export const MOBILE_GUIDE_STORAGE_KEY = 'raid-calendar-mobile-guide-v1'
+// '내 파티 일정 변경' 알림에서 [확인]을 누른 변경
+export const CHANGE_SEEN_STORAGE_KEY = 'raid-calendar-change-seen-v1'
 
 // 모바일에서 햄버거 메뉴로 한 번에 하나씩 보여주는 영역 (data-section 값과 맞춘다)
 // short: 모바일 하단 탭에 쓰는 짧은 이름
+// 홈: 지금 할 일 + 내 이번 주 일정 (PC 오른쪽 칸과 같은 내용). 이번 주에 신청한 사람은 홈에서 시작한다. (2026-12-01 사용자 결정)
 export const MOBILE_SECTIONS = [
-  { id: 'form', label: '레이드 신청', short: '신청' },
+  { id: 'home', label: '홈', short: '홈' },
   { id: 'day', label: '이번 주 현황', short: '이번 주' },
   { id: 'calendar', label: '파티 보기', short: '파티' },
+  { id: 'form', label: '레이드 신청', short: '신청' },
   { id: 'members', label: '레이드별 인원', short: '인원' },
 ]
 
@@ -1302,8 +1304,6 @@ export function normalizeRaidRun(entry) {
     clearFinished: entry.clear_finished ?? entry.clearFinished ?? [],
     // 이 시간대에서 0회가 되어 신청이 자동으로 빠진 사람 (신청이 없어도 출발한 사람으로 본다)
     clearDropped: entry.clear_dropped ?? entry.clearDropped ?? [],
-    // 미확정 노쇼: 출발할 때 이 파티 정원에 있었는데 확정도 안 했고 출발 명단에도 없는 사람 (supabase_slot_status.sql)
-    noShows: entry.no_shows ?? entry.noShows ?? [],
     // 준비 확인 알림을 보낸 횟수 (시간대마다 최대 2번). 클리어 알림은 한 번만 보낸다.
     rallyNotifyCount: entry.rally_notify_count ?? entry.rallyNotifyCount ?? (entry.rally_notified_at ? 1 : 0),
     clearedNotified: Boolean(entry.cleared_notified_at ?? entry.clearedNotified),
@@ -1443,4 +1443,26 @@ export async function fetchMemberAlts() {
   }
 
   return data.map((row) => ({ altNickname: row.alt_nickname, ownerNickname: row.owner_nickname }))
+}
+
+// ---------- PC 오른쪽 칸 (시간대 상세 · 신청) ----------
+// 열어 둘지(open)와 가운데를 보는 방식(view)을 이 브라우저에 기억한다. 기억한 것이 없으면 열어 둔다.
+// view: 'compact'(간단히: 가운데는 작은 칸, 자세한 것은 오른쪽 칸) | 'full'(자세히: 가운데에서 이름까지 펼쳐 봄)
+export const SIDE_PANEL_STORAGE_KEY = 'raid-calendar-side-panel-v1'
+
+export function readSidePanel() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(SIDE_PANEL_STORAGE_KEY) ?? 'null')
+    return { open: saved?.open !== false, view: saved?.view === 'full' ? 'full' : 'compact' }
+  } catch {
+    return { open: true, view: 'compact' }
+  }
+}
+
+export function writeSidePanel(value) {
+  try {
+    localStorage.setItem(SIDE_PANEL_STORAGE_KEY, JSON.stringify(value))
+  } catch {
+    // 저장이 막혀 있어도 화면은 그대로 쓴다.
+  }
 }

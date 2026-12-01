@@ -82,6 +82,7 @@ import {
   raidTabOptions,
   raidDifficultyAvailability,
   MOBILE_GUIDE_STORAGE_KEY,
+  CHANGE_SEEN_STORAGE_KEY,
   MOBILE_SECTIONS,
   weekdayNames,
   weekdayTimeSlots,
@@ -148,14 +149,21 @@ import {
   writeStoredLoginPassword,
   buildEmptyPasswordForm,
   fetchMemberAlts,
+  readSidePanel,
+  writeSidePanel,
 } from './lib/schedule'
+import UsageGuide from './features/guide/UsageGuide'
 import './App.css'
+import './features/layout/pc-layout.css'
+import './features/layout/theme.css'
 
 function App() {
   // 모바일과 PC는 시간표 · 탭의 생김새가 달라서 화면 폭에 따라 다르게 그린다.
   const isMobile = useIsMobile()
   // 모바일 첫 사용 안내
   const [guideOpen, setGuideOpen] = useState(false)
+  // 그림으로 보는 자세한 사용 가이드 (메뉴 · 상단의 '사용 가이드')
+  const [usageGuideOpen, setUsageGuideOpen] = useState(false)
   // 모바일 이번 주 화면의 추천 시간은 접어 두고 요일별 현황을 먼저 보여 준다.
   const [recommendOpen, setRecommendOpen] = useState(false)
   // 모바일에서 다 고른 '신청할 레이드'는 한 줄로 접어 둔다. '변경'을 누르면 펼친다.
@@ -182,9 +190,8 @@ function App() {
   const [activeModeTab, setActiveModeTab] = useState('트라이')
   // 로그인 직후 주간 슬롯 탭을 내 스케줄로 맞춰 둔 닉네임 (한 번만 맞춘다)
   const [calendarTabAutoNickname, setCalendarTabAutoNickname] = useState('')
-  const [helpOpen, setHelpOpen] = useState(false)
-  const [calendarHelpOpen, setCalendarHelpOpen] = useState(false)
-  const [mobileSection, setMobileSection] = useState(MOBILE_SECTIONS[0].id)
+  // 모바일에서 지금 보는 탭. 신청이 없는 사람은 신청에서 시작하고, 이번 주에 신청이 있으면 홈으로 옮긴다. (아래 효과)
+  const [mobileSection, setMobileSection] = useState('form')
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   // 요일별 신청 현황에서 펼쳐 둔 시간 줄 ("요일-레이드조합-시간" → true)
   const [expandedSummaryRows, setExpandedSummaryRows] = useState({})
@@ -266,8 +273,6 @@ function App() {
   // 오픈 전 레이드(루드라 챌린지)를 고르거나 바로 신청할 때 띄우는 '그럼에도 신청하시겠습니까?' 확인 팝업
   // { raid, onConfirm }: '신청하기'를 누르면 onConfirm을 부른다.
   const [preOpenConfirm, setPreOpenConfirm] = useState(null)
-  // 확정해 놓고 마감 뒤에 일정 변경할 때(일정 위반) 띄우는 확인 팝업 { slot }
-  const [lateChangeConfirm, setLateChangeConfirm] = useState(null)
   // 요일별 신청 현황에서 내가 신청한 시간대만 보기 (이 브라우저에 기억)
   const [showOnlyMine, setShowOnlyMine] = useState(() => {
     try {
@@ -303,6 +308,15 @@ function App() {
   const [slotLayouts, setSlotLayouts] = useState(() => (supabase ? [] : loadLocalSlotLayouts()))
   // 참여 확정 · 일정 변경 상태 (이번 주)
   const [slotStatuses, setSlotStatuses] = useState(() => (supabase ? [] : loadLocalSlotStatuses()))
+  // '내 파티 일정 변경' 알림에서 [확인]을 누른 변경 (이 기기에만 기억한다)
+  const [seenChangeKeys, setSeenChangeKeys] = useState(() => {
+    try {
+      const parsed = JSON.parse(localStorage.getItem(CHANGE_SEEN_STORAGE_KEY) ?? '[]')
+      return Array.isArray(parsed) ? parsed : []
+    } catch {
+      return []
+    }
+  })
   // 배치를 바꾸는 중인 칸 { key: 직접 배치 키, picked: 고른 닉네임 }. 모바일은 끌기 대신 눌러서 고르고 옮긴다.
   const [arrangingSlot, setArrangingSlot] = useState(null)
   const [savingLayoutKey, setSavingLayoutKey] = useState('')
@@ -326,6 +340,16 @@ function App() {
   })
   // 저장 중인 기록 키 (중복 클릭 방지)
   const [savingRunKey, setSavingRunKey] = useState('')
+  // PC 오른쪽 칸(시간대 상세): 처음부터 열려 있고 닫기로 접는다. { open, view: 'compact'(간단히) | 'full'(자세히) }
+  const [sidePanel, setSidePanel] = useState(() => readSidePanel())
+  // 오른쪽 칸에 펼쳐 볼 시간대 { day, time, raidName, difficulty, mode }. 고르지 않았으면 내 가장 가까운 레이드를 보여 준다.
+  const [selectedSlot, setSelectedSlot] = useState(null)
+  // PC 간단히 보기에서 접어 둔 '내 신청 목록'을 펼쳤는지
+  const [savedListOpen, setSavedListOpen] = useState(false)
+
+  useEffect(() => {
+    writeSidePanel(sidePanel)
+  }, [sidePanel])
 
   useEffect(() => {
     let isMounted = true
@@ -756,6 +780,11 @@ function App() {
 
   // 신청 폼에서 레이드를 고른다.
   const selectFormRaid = (raid) => {
+    // PC 간단히 보기는 다 고르면 바로 접지 않고, 사용자가 '한 줄로 접기'나 저장을 누를 때 접는다. (고치는 중에 접히지 않게)
+    if (!isMobile) {
+      setTargetEditOpen(true)
+    }
+
     setProfile((prev) => ({
       ...prev,
       raidFocus: raid.id,
@@ -1331,46 +1360,6 @@ function App() {
     [slotStatuses, weekStartKey],
   )
 
-  // 이번 주 일정 위반 (기록 · 표시만, 수요일 초기화 때 사라진다)
-  //   noshow: 미확정 노쇼 (출발할 때 정원에 있었는데 확정도 안 했고 출발 명단에도 없음)
-  //   late_change: 확정해 놓고 마감 뒤에 일정 변경
-  const weeklyViolations = useMemo(() => {
-    const slotOrder = (slot) => weekdayNames.indexOf(slot.day) * 100 + timeSlots.indexOf(slot.time)
-    return [
-      ...raidRuns
-        .filter((run) => run.weekStart === weekStartKey)
-        .flatMap((run) => (run.noShows ?? []).map((nickname) => ({ nickname, type: 'noshow', slot: run }))),
-      ...slotStatuses
-        .filter((entry) => entry.weekStart === weekStartKey && entry.status === 'changed' && entry.lateChange)
-        .map((entry) => ({ nickname: entry.nickname, type: 'late_change', slot: entry })),
-    ].sort((a, b) => slotOrder(a.slot) - slotOrder(b.slot) || a.nickname.localeCompare(b.nickname))
-  }, [raidRuns, slotStatuses, weekStartKey])
-
-  const violationsByNickname = useMemo(() => {
-    const map = new Map()
-    weeklyViolations.forEach((item) => map.set(item.nickname, [...(map.get(item.nickname) ?? []), item]))
-    return map
-  }, [weeklyViolations])
-
-  // 이름 옆 '위반 n' 표시 (이번 주에 위반이 있을 때만)
-  const renderViolationBadge = (nickname) => {
-    const items = violationsByNickname.get(nickname) ?? []
-
-    if (items.length === 0) {
-      return null
-    }
-
-    const noShows = items.filter((item) => item.type === 'noshow').length
-    const lateChanges = items.length - noShows
-    const detail = [noShows > 0 && `미확정 노쇼 ${noShows}회`, lateChanges > 0 && `확정 후 일정 변경 ${lateChanges}회`].filter(Boolean).join(' · ')
-
-    return (
-      <span className="violation-badge" title={`이번 주 일정 위반: ${detail}`} aria-label={`이번 주 일정 위반 ${items.length}회`}>
-        위반 {items.length}
-      </span>
-    )
-  }
-
   // 그 시간대의 참여 확정 단계: 'before' | 'open' | 'closed' | 'started'.
   // 지난주 시간대와 오픈 전 레이드(루드라 미리 신청, 다음 주 시간)는 확정을 받지 않아 null이다.
   const getSlotConfirmPhase = (slot) => {
@@ -1389,13 +1378,13 @@ function App() {
     slotStatusByKey.get(getSlotStatusKey({ ...slot, weekStart: weekStartKey, nickname })) ?? null
   )
 
-  // 그 시간대에서 일정 변경한 사람 [{ nickname, lateChange }]. 다시 신청한 사람(people에 있는 사람)은 뺀다.
-  const getChangedEntries = (slot, people) => {
+  // 그 시간대에서 일정 변경한 사람의 닉네임. 다시 신청한 사람(people에 있는 사람)은 뺀다.
+  const getChangedNicknames = (slot, people) => {
     const slotKey = getSlotLayoutKey({ ...slot, weekStart: weekStartKey })
     const voters = new Set(people.map((person) => person.nickname))
     return slotStatuses
       .filter((entry) => entry.weekStart === weekStartKey && entry.status === 'changed' && getSlotLayoutKey(entry) === slotKey && !voters.has(entry.nickname))
-      .map((entry) => ({ nickname: entry.nickname, lateChange: entry.lateChange }))
+      .map((entry) => entry.nickname)
   }
 
   // 그 시간대(이번 주)의 공대 · A/B · 대기 배치. 직접 배치가 있으면 반영한다. (DB의 _raid_slot_assignment와 같은 기준)
@@ -1760,10 +1749,10 @@ function App() {
       loadScheduleIntoForm(mySavedSchedules[0])
     }
 
-    // 이번 주에 이미 신청한 사람은 모바일에서 등록 폼 대신 요일별 신청 현황부터 보여 준다.
+    // 이번 주에 이미 신청한 사람은 모바일에서 등록 폼 대신 홈(지금 할 일 · 내 이번 주 일정)부터 보여 준다.
     // 사용자가 옮긴 것이 아니므로 뒤로 가기 기록에 남기지 않는다.
     autoSectionMoveRef.current = true
-    setMobileSection((prev) => (prev === 'form' ? 'day' : prev))
+    setMobileSection((prev) => (prev === 'form' ? 'home' : prev))
   }, [loggedInNickname, mySavedSchedules])
 
   // 저장하지 않은 요일/시간 변경이 있는 레이드 조합 키 목록 (지금 캐릭터 기준)
@@ -1942,8 +1931,8 @@ function App() {
       setUpcomingRaidNotice(null)
     } else if (preOpenConfirm) {
       setPreOpenConfirm(null)
-    } else if (lateChangeConfirm) {
-      setLateChangeConfirm(null)
+    } else if (usageGuideOpen) {
+      setUsageGuideOpen(false)
     } else if (guideOpen) {
       closeGuide()
     } else if (memberDetail) {
@@ -1981,7 +1970,7 @@ function App() {
 
   // 모바일 뒤로 가기: 팝업이 열려 있으면 닫고, 아니면 이전 탭으로 돌아간다. 처음 탭에서 누르면 그때 앱을 벗어난다.
   const openPopupCount = [
-    upcomingRaidNotice, preOpenConfirm, lateChangeConfirm, guideOpen, memberDetail, pendingRunStatus, clearAllConfirmOpen, restoreConfirmOpen, altManagerOpen, passwordChangeOpen, mobileMenuOpen,
+    upcomingRaidNotice, preOpenConfirm, usageGuideOpen, guideOpen, memberDetail, pendingRunStatus, clearAllConfirmOpen, restoreConfirmOpen, altManagerOpen, passwordChangeOpen, mobileMenuOpen,
   ].filter(Boolean).length
 
   useEffect(() => {
@@ -2254,6 +2243,14 @@ function App() {
   // '내 다음 레이드'에서 그 시간대를 요일별 신청 현황에 펼쳐 보여 준다. (모바일은 그 영역으로 넘어간다)
   const openSlotInDaySummary = ({ day, time, raidName, difficulty, mode }) => {
     const rowKey = `${day}-${raidName} / ${difficulty} / ${mode}-${time}`
+
+    // PC에서 간단히 보기이거나 오른쪽 칸이 상세로 열려 있으면 줄 안에서 펼치지 않고 그 칸에 보여 준다.
+    if (isCompactView || isSidePanelMode) {
+      setPcTab('day')
+      setExpandedPastDays((prev) => ({ ...prev, [day]: true }))
+      selectSideSlot({ day, time, raidName, difficulty, mode })
+      return
+    }
 
     setMobileSection('day')
     setPcTab('day')
@@ -2757,6 +2754,11 @@ function App() {
 
       if (savedCount > 0) {
         showToast(`${savedCount}건 저장했어요.${syncedCount > 0 ? `\n다른 신청 ${syncedCount}건에도 캐릭터 정보를 반영했어요.` : ''}`, 'success')
+
+        // PC는 저장하면 신청할 레이드를 다시 한 줄로 접어 왼쪽 칸을 짧게 둔다.
+        if (!isMobile) {
+          setTargetEditOpen(false)
+        }
       }
     } finally {
       setIsSaving(false)
@@ -3299,6 +3301,8 @@ function App() {
     const replaceEntry = (list, next) => (next
       ? list.map((item) => (item === entry || (item.nickname === entry.nickname && getScheduleKey(item) === getScheduleKey(entry)) ? next : item))
       : list.filter((item) => !(item.nickname === entry.nickname && getScheduleKey(item) === getScheduleKey(entry))))
+    // 일정 변경을 디스코드로 알렸는지 (시간대마다 처음 한 번만 간다)
+    let changeNotified = false
 
     if (supabase) {
       let result
@@ -3320,6 +3324,7 @@ function App() {
       }
 
       setSlotStatuses((prev) => replaceSlotStatuses(prev, run, (result.statuses ?? []).map((item) => normalizeSlotStatus(item)).filter(Boolean)))
+      changeNotified = Boolean(result.notified)
 
       if (action === 'change') {
         setRaidSchedules((prev) => replaceEntry(prev, result.deleted || !result.schedule ? null : normalizeRaidScheduleEntry(result.schedule)))
@@ -3338,9 +3343,7 @@ function App() {
         return
       }
 
-      // 확정해 놓고 마감 뒤에 바꾸면 일정 위반으로 남긴다.
-      const isLateChange = action === 'change' && phase === 'closed' && getMemberSlotStatus(run, nickname) === 'confirmed'
-      setSlotStatuses((prev) => setSlotStatusEntry(prev, run, nickname, action === 'confirm' ? 'confirmed' : action === 'change' ? 'changed' : null, isLateChange))
+      setSlotStatuses((prev) => setSlotStatusEntry(prev, run, nickname, action === 'confirm' ? 'confirmed' : action === 'change' ? 'changed' : null))
 
       if (action === 'change') {
         setRaidSchedules((prev) => replaceEntry(prev, remaining && { ...remaining, updatedAt: new Date().toISOString() }))
@@ -3370,18 +3373,13 @@ function App() {
         }
       }
 
-      showToast(`${slotText}에서 빠졌어요. '일정 변경' 줄에 이름이 남아요.`, 'success', 'slot-status', { label: '되돌리기', onClick: undoChange })
+      showToast(
+        `${slotText}에서 빠졌어요. '일정 변경' 줄에 이름이 남아요.${changeNotified ? '\n같은 시간대 사람들에게 디스코드로 알렸어요.' : ''}`,
+        'success',
+        'slot-status',
+        { label: '되돌리기', onClick: undoChange },
+      )
     }
-  }
-
-  // 일정 변경 버튼: 확정해 놓고 마감 뒤에 바꾸면 일정 위반으로 남으니 한 번 확인한다.
-  const requestSlotChange = (slot, myNickname) => {
-    if (getSlotConfirmPhase(slot) === 'closed' && getMemberSlotStatus(slot, myNickname) === 'confirmed') {
-      setLateChangeConfirm({ slot })
-      return
-    }
-
-    applySlotStatus(slot, 'change')
   }
 
   // 시간대 머리의 확정 인원 (정원에 든 사람 중 참여 확정한 사람)
@@ -3402,16 +3400,12 @@ function App() {
 
   // 그 시간대에서 일정 변경한 사람 줄
   const renderChangedLine = (slot, people) => {
-    const changed = getChangedEntries(slot, people)
+    const changed = getChangedNicknames(slot, people)
 
     return changed.length > 0 ? (
       <div className="slot-changed" title="다른 시간에 가기로 해서 이 시간 신청에서 빠진 사람">
         <span className="slot-changed-label">일정 변경 {changed.length}명</span>{' '}
-        {changed.map(({ nickname, lateChange }, index) => (
-          <span key={nickname} className={lateChange ? 'is-late-change' : undefined} title={lateChange ? '확정해 놓고 마감 뒤에 바꿈 (일정 위반)' : undefined}>
-            {index > 0 && ', '}{nickname}{lateChange && ' (마감 후)'}
-          </span>
-        ))}
+        {changed.join(', ')}
       </div>
     ) : null
   }
@@ -3448,7 +3442,7 @@ function App() {
           className="secondary-button small-toggle slot-change-button"
           disabled={isSaving}
           title="다른 시간에 가게 됐으면 눌러요. 이 시간 신청에서 빠지고 '일정 변경' 줄에 이름이 남아요."
-          onClick={() => requestSlotChange(slot, myNickname)}
+          onClick={() => applySlotStatus(slot, 'change')}
         >
           일정 변경
         </button>
@@ -3673,39 +3667,6 @@ function App() {
     )
   }
 
-  // 미확정 노쇼 (로컬 모드). DB의 _raid_runs_no_shows 트리거와 같은 기준이다.
-  //   출발하는 순간: 그 파티 정원(roster) 중 출발 명단에 없고 확정도 안 한 사람
-  //   출발 인원을 고칠 때: 새로 넣은 사람은 빼고, 출발 명단에서 빠진 미확정 신청자는 더한다. 준비 확인을 취소하면 비운다.
-  const getNoShows = (previous, next) => {
-    if (!next.rallyCalledAt) {
-      return []
-    }
-
-    const roster = next.weekStart === weekStartKey
-      ? getArrangedMembers(getSlotArrangement(next), next.party ?? 1).map((person) => person.nickname)
-      : []
-
-    const before = previous?.noShows ?? []
-
-    if (!next.gatheredAt) {
-      return before
-    }
-
-    const isConfirmed = (name) => getMemberSlotStatus(next, name) === 'confirmed'
-
-    if (!previous?.gatheredAt) {
-      return roster.filter((name) => !next.rallyCheckins.includes(name) && !isConfirmed(name)).sort()
-    }
-
-    if ((previous.rallyCheckins ?? []).join('|') === next.rallyCheckins.join('|')) {
-      return before
-    }
-
-    const voters = getRunPeople(next).map((person) => person.nickname)
-    const removed = (previous.rallyCheckins ?? []).filter((name) => voters.includes(name) && !isConfirmed(name))
-    return [...new Set([...before, ...removed])].filter((name) => !next.rallyCheckins.includes(name)).sort()
-  }
-
   // 준비 호출 / 체크 / 체크 취소 / 호출 취소. slotVoterNicknames는 로컬 모드에서 모두 모였는지 볼 때 쓴다.
   // members: 'start' · 'members'에서 고른 출발 인원
   const applyRaidRally = async (run, action, slotVoterNicknames, members = null) => {
@@ -3795,8 +3756,6 @@ function App() {
       && slotVoterNicknames.length > 0 && slotVoterNicknames.every((name) => nextRun.rallyCheckins.includes(name))) {
       nextRun = { ...nextRun, gatheredAt: new Date().toISOString() }
     }
-
-    nextRun = { ...nextRun, noShows: getNoShows(current, nextRun) }
 
     setRaidRuns((prev) => upsertRaidRun(prev, nextRun))
     showToast(RALLY_SUCCESS_MESSAGES[action], 'success')
@@ -4266,6 +4225,19 @@ function App() {
   const focusCalendarSlot = ({ raidName, difficulty, mode, day, time }) => {
     const slotKey = `${day}-${time}`
 
+    // PC 간단히 보기: 파티 표의 레이드만 맞추고, 그 시간대를 오른쪽 칸에 연다. (스크롤할 큰 칸이 없다)
+    if (isCompactView) {
+      showScheduleInCalendar({ raidName, difficulty, mode })
+      setPcTab('day')
+      selectSideSlot({ day, time, raidName, difficulty, mode })
+      return
+    }
+
+    // PC에서 오른쪽 칸이 상세로 열려 있으면 그 칸에도 같은 시간대를 보여 준다.
+    if (isSidePanelMode) {
+      selectSideSlot({ day, time, raidName, difficulty, mode })
+    }
+
     showScheduleInCalendar({ raidName, difficulty, mode })
     setMobileSection('calendar')
     // PC는 파티 표가 이번 주 탭 아래에 있다.
@@ -4300,6 +4272,13 @@ function App() {
   // 이번 주 화면의 '배치': 파티 탭의 그 칸으로 가서 바로 배치 바꾸기를 켠다. (A/B까지 보이는 칸에서 끌어 옮긴다)
   const openSlotArrangement = (slot) => {
     setArrangingSlot({ key: getSlotLayoutKey({ ...slot, weekStart: weekStartKey }), picked: null })
+
+    // PC 간단히 보기는 파티 표의 큰 칸이 없으니, 오른쪽 칸에 그 시간대를 열어 거기서 옮긴다.
+    if (isCompactView) {
+      selectSideSlot(slot)
+      return
+    }
+
     focusCalendarSlot(slot)
   }
 
@@ -4340,6 +4319,40 @@ function App() {
       .filter(({ nickname, slot }) => getSlotConfirmPhase(slot) === 'open' && getMemberSlotStatus(slot, nickname) !== 'confirmed')
       .sort((a, b) => getSlotStartDate(weekDates, a.slot.day, a.slot.time) - getSlotStartDate(weekDates, b.slot.day, b.slot.time))
     : []
+
+  // 내가 신청한 시간대에서 다른 사람이 일정 변경한 것 (시작 전, 아직 [확인]을 누르지 않은 것, 시작 순)
+  const getChangeSeenKey = (entry) => `${getSlotStatusKey(entry)}|${entry.updatedAt ?? ''}`
+  const myPartyChanges = loggedInNickname
+    ? slotStatuses
+      .filter((entry) => (
+        entry.weekStart === weekStartKey
+        && entry.status === 'changed'
+        && !myCharacters.includes(entry.nickname)
+        && !seenChangeKeys.includes(getChangeSeenKey(entry))
+        && ['before', 'open', 'closed'].includes(getSlotConfirmPhase(entry))
+        && raidSchedules.some((schedule) => (
+          schedule.attendance === '참' && myCharacters.includes(schedule.nickname)
+          && schedule.raidName === entry.raidName && schedule.difficulty === entry.difficulty && schedule.mode === entry.mode
+          && (schedule.dayTimeSelection?.[entry.day] ?? []).includes(entry.time)
+        ))
+      ))
+      .sort((a, b) => getSlotStartDate(weekDates, a.day, a.time) - getSlotStartDate(weekDates, b.day, b.time))
+    : []
+
+  const dismissPartyChanges = (entries) => {
+    setSeenChangeKeys((prev) => {
+      // 오래된 것부터 버려 너무 많이 쌓이지 않게 한다.
+      const next = [...prev, ...entries.map((entry) => getChangeSeenKey(entry))].slice(-300)
+
+      try {
+        localStorage.setItem(CHANGE_SEEN_STORAGE_KEY, JSON.stringify(next))
+      } catch {
+        // Ignore storage errors.
+      }
+
+      return next
+    })
+  }
 
   // 모바일 파티 화면: 고른 요일에 신청이 있는 시간. 하나라도 있으면 빈 시간은 '더 보기'로 접는다.
   const mobilePartyDay = weekdayNames[mobileCalendarDayIndex]
@@ -4745,7 +4758,6 @@ function App() {
             <span className="member-power-inline">{member.power}</span>
           </span>
           {member.leadReady === 'O' && <span className="lead-badge" role="img" aria-label="리딩 가능"><LeadMark value="O" /></span>}
-          {renderViolationBadge(member.nickname)}
         </span>
         {/* 남은 횟수(에라쿠스)는 칸 오른쪽 위에 띄운다. 모바일은 칸이 좁아 이름 · 전투력을 밀어내지 않게 한다. */}
         {renderEntriesLeft(slot.raidName, member.nickname)}
@@ -4868,13 +4880,1667 @@ function App() {
     ) : null
   )
 
+  // ---------- PC 오른쪽 칸 (펼친 시간대 · 신청) ----------
+  // 가운데 목록의 줄을 누르면 오른쪽 칸에 펼치는 상태인지 (PC에서 오른쪽 칸이 열려 있을 때)
+  const isSidePanelMode = !isMobile && sidePanel.open
+  // PC 간단히 보기: 가운데는 작은 칸으로 줄이고, 누르면 오른쪽 칸에 자세히 보여 준다. (개편 설계서 P-01)
+  // '자세히 보기'를 고르면 가운데에서 이름까지 펼쳐 보는 예전 모양으로 쓴다.
+  const isCompactView = !isMobile && sidePanel.view !== 'full'
+  const isSameSlot = (a, b) => Boolean(a && b) && a.day === b.day && a.time === b.time && a.raidName === b.raidName && a.difficulty === b.difficulty && a.mode === b.mode
+  // 오른쪽 칸에 펼쳐 둘 시간대: 고른 줄, 없으면 내 가장 가까운 레이드, 그것도 없으면 가장 사람이 모인 시간
+  const activeSideSlot = selectedSlot ?? nextRaidSlot ?? recommendedSlots[0] ?? null
+  const selectSideSlot = ({ day, time, raidName, difficulty, mode }) => {
+    setSelectedSlot({ day, time, raidName, difficulty, mode })
+    setSidePanel((prev) => (prev.open ? prev : { ...prev, open: true }))
+    // 세 칸이 안 들어가는 폭에서는 시간대 상세가 이번 주 현황 위에 있어서, 화면 밖이면 그쪽으로 올려 준다. (세 칸일 때는 늘 보여서 그대로)
+    setTimeout(() => {
+      const panel = document.querySelector('.side-column .side-slot')
+      const rect = panel?.getBoundingClientRect()
+
+      if (rect && (rect.top < 0 || rect.top > window.innerHeight - 120)) {
+        panel.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      }
+    }, 0)
+  }
+
+  // 요일별 현황의 사람 한 칸. rallyState: 준비 호출 중일 때 'checked' | 'waiting', confirmState: 참여 확정 표시를 보여 줄 때 'confirmed' | 'unconfirmed'
+  const renderDayRaidMember = (raidName) => (member, keyPrefix, rallyState, confirmState) => (
+    <span
+      key={`${keyPrefix}-${member.nickname}-${member.className}`}
+      className={`day-raid-member has-hover-tooltip ${member.leadReady === 'O' ? 'is-leader' : ''} ${rallyState ? `rally-${rallyState}` : ''} ${confirmState ? `is-${confirmState}` : ''}`}
+      {...getMemberPillProps(member)}
+    >
+      {confirmState && (
+        <span className={`confirm-tag ${confirmState === 'confirmed' ? 'is-done' : 'is-pending'}`}>
+          {confirmState === 'confirmed' ? '확정' : '미확정'}
+        </span>
+      )}
+      {rallyState && (
+        <span className="day-raid-member-check" title={rallyState === 'checked' ? '준비 완료' : '아직 준비 안 함'}>
+          {rallyState === 'checked' ? '✓' : '·'}
+        </span>
+      )}
+      <img src={getClassIconPath(member.className)} alt={member.className} className="nickname-icon" />
+      <span className={`member-name-wrap ${getNicknameClassName(member.nickname)}`}>
+        <span>{member.nickname}</span>
+        <span className="member-power-inline">{member.power}</span>
+      </span>
+      {renderEntriesLeft(raidName, member.nickname)}
+      <MemberTooltip member={member} ownerNickname={altOwnerByNickname.get(member.nickname)} showLead />
+    </span>
+  )
+
+  // 요일별 현황의 시간 줄 하나: [시간 · 인원 수 · 직업 아이콘 · 참여(+)]. 가운데 목록과 PC 오른쪽 칸(펼친 시간대)이 함께 쓴다.
+  //   forceOpen: 오른쪽 칸에서 항상 펼친 채로 보여 준다. idPrefix: 같은 줄이 두 곳에 있어도 id가 겹치지 않게 붙인다.
+  const renderDayRaidRow = ({ day, dayIndex, groupKey, raidName, difficulty, mode, timeMembers, members, time }, { forceOpen = false, idPrefix = '' } = {}) => {
+    const renderMember = renderDayRaidMember(raidName)
+    const rowKey = `${groupKey}-${time}`
+    const voters = timeMembers[time] ?? []
+    // 리딩 가능자를 앞쪽에 두어 접힌 상태의 아이콘에도 먼저 보이게 한다.
+    const timeVoters = members
+      .filter((member) => voters.includes(`${member.nickname}|${member.className}`))
+      .sort((a, b) => (b.leadReady === 'O') - (a.leadReady === 'O'))
+    const isExpanded = forceOpen || (!isSidePanelMode && Boolean(expandedSummaryRows[rowKey]))
+    const previewVoters = timeVoters.slice(0, SUMMARY_ICON_PREVIEW_LIMIT)
+    const hiddenCount = timeVoters.length - previewVoters.length
+    // 신청 순서로 정렬된 이 시간대 인원. 앞의 정원(10명, 초월 5명)이 1공대(초월은 1파티),
+    // 그다음 정원만큼이 2공대(2파티), 나머지는 대기다. 리딩 가능자가 직접 옮겼으면 그 배치를 따른다.
+    // 준비 확인 · 클리어는 파티마다 따로 한다.
+    const slotFullSize = getRaidFullSize(raidName)
+    const slotPeople = memberByRaidDateTime.get(`${day}-${time}`)?.[`${raidName} ${difficulty} ${mode}`] ?? []
+    const slotRun = { weekStart: weekStartKey, day, time, raidName, difficulty, mode }
+    // PC에서 오른쪽 칸에 펼쳐 둔 줄인지 (가운데 목록에서 테두리로 표시한다)
+    const isSideSelected = !forceOpen && isSidePanelMode && isSameSlot(activeSideSlot, slotRun)
+    // 줄 안의 확정 · 일정 변경 · 배치는 오른쪽 칸이 상세로 열려 있으면 그쪽에서만 보여 준다.
+    const showInlineExtras = forceOpen || !isSidePanelMode
+    const slotArrangement = getSlotArrangement(slotRun)
+    const { groups: partyGroups, waiting: waitingPeople } = slotArrangement
+    const hasMultipleParties = partyGroups.length > 1
+    // 이 시간대에 투표한 사람만 표시할 수 있다. (DB 함수도 같은 규칙으로 막는다)
+    // 부캐로 투표했으면 그 부캐로 표시한다. (같은 레이드 · 같은 시간은 한 캐릭터만 신청할 수 있어 많아야 하나)
+    const mySlotNickname = timeVoters.find((member) => myCharacters.includes(member.nickname))?.nickname ?? ''
+    const isSlotVoter = Boolean(mySlotNickname)
+    // 내가 든 파티 번호 (대기면 0, 신청하지 않았으면 null)
+    const myParty = isSlotVoter ? slotArrangement.partyOf.get(mySlotNickname) ?? null : null
+    // 배치를 바꿀 수 있는 내 캐릭터 (리딩 가능으로 신청). 모바일은 이 카드 안에서 바로 바꾼다.
+    const slotArranger = getSlotArranger(slotPeople)
+    const isRowArranging = isMobile && Boolean(slotArranger) && arrangingSlot?.key === getSlotLayoutKey(slotRun)
+    const editDisabledReason = !loggedInNickname
+      ? '로그인한 뒤에 표시할 수 있어요.'
+      : !isSlotVoter ? describeAuthResult('not_participant') : ''
+    // 에라쿠스처럼 주간 횟수가 있는 레이드는 클리어를 O/X 대신 횟수로 센다.
+    const hasWeeklyLimit = getRaidWeeklyLimit(raidName) > 0
+    const isFullSlot = timeVoters.length >= slotFullSize
+    // 시작 1시간 전부터 준비 확인을 시작할 수 있다. (지난 시간은 기록용으로 그대로 둔다)
+    const canCallRally = getSlotStartDate(weekDates, day, time).getTime() - currentTime.getTime() <= RALLY_OPEN_BEFORE_MS
+    const hasLeader = timeVoters.some((member) => member.leadReady === 'O')
+    // 어제까지의 요일인데 준비 호출이 없으면 점선으로 흐리게 보여 준다. (DB에는 저장하지 않음)
+    const isPastDay = weekDates[dayIndex].getTime() < activeDayStartTime
+    // 전날부터 시작 전까지는 펼친 명단에 확정 · 미확정을 붙인다.
+    const showConfirmMarks = isConfirmMarkPhase(getSlotConfirmPhase(slotRun))
+    const getConfirmState = (member) => (showConfirmMarks
+      ? (getMemberSlotStatus(slotRun, member.nickname) === 'confirmed' ? 'confirmed' : 'unconfirmed')
+      : undefined)
+    const slotNicknames = [...new Set(slotPeople.map((member) => member.nickname))]
+    // 파티마다 준비 확인 · 클리어 기록 (2파티는 정원을 넘었을 때만 있다)
+    const partyStates = partyGroups.map(({ party, members: partyMembers }) => {
+      const run = { ...slotRun, party }
+      const runKey = getRaidRunKey(run)
+      const runRecord = raidRunByKey.get(runKey)
+      const rosterNicknames = [...new Set(partyMembers.map((member) => member.nickname))]
+      const rallyCheckins = runRecord?.rallyCheckins ?? []
+      // 내 파티이거나, 내가 대기이거나, 이 파티로 출발 인원에 들어갔으면 이 파티 기록을 다룰 수 있다.
+      // 0/5가 되어 신청이 일정표에서 빠졌어도 이 파티로 출발했으면 클리어 · 되돌리기를 누를 수 있다. (DB도 출발 명단을 참여자로 본다)
+      const myDepartedNickname = isSlotVoter ? '' : myCharacters.find((name) => rallyCheckins.includes(name)) ?? ''
+      const canManage = (isSlotVoter && (myParty === party || myParty === 0 || rallyCheckins.includes(mySlotNickname))) || Boolean(myDepartedNickname)
+
+      return {
+        party,
+        run,
+        runKey,
+        runRecord,
+        partyMembers,
+        rosterNicknames,
+        rallyCheckins,
+        label: hasMultipleParties ? getPartyGroupLabel(raidName, party) : '',
+        isMine: myParty === party,
+        canManage,
+        canEdit: Boolean(loggedInNickname) && canManage && savingRunKey !== runKey,
+        disabledReason: myDepartedNickname && loggedInNickname ? '' : editDisabledReason || (isSlotVoter && !canManage ? describeAuthResult('other_party') : ''),
+        isRallyCalled: Boolean(runRecord?.rallyCalledAt),
+        isGathered: Boolean(runRecord?.gatheredAt),
+        checkedCount: rosterNicknames.filter((name) => rallyCheckins.includes(name)).length,
+        waitingNicknames: rosterNicknames.filter((name) => !rallyCheckins.includes(name)),
+        isMeChecked: rallyCheckins.includes(mySlotNickname),
+        // 실제로 출발한 사람 (다른 파티 · 대기자를 대신 골랐으면 그 사람도)
+        departedNicknames: slotNicknames.filter((name) => rallyCheckins.includes(name)),
+      }
+    })
+    const isAnyRallyCalled = partyStates.some((ps) => ps.isRallyCalled)
+    const isAnyCleared = partyStates.some((ps) => Boolean(ps.runRecord?.cleared))
+    const renderRally = (ps) => {
+      const { run, runRecord, rosterNicknames, isRallyCalled, isGathered, checkedCount, waitingNicknames, isMeChecked, departedNicknames } = ps
+
+      if (!isRallyCalled && !canCallRally) {
+        return ps.party === 1 ? <span className="day-raid-rally-hint">시작 1시간 전부터 준비 확인</span> : null
+      }
+
+      if (!isRallyCalled) {
+        // 다른 파티 사람에게는 이 파티의 준비 확인 버튼을 보여 주지 않는다.
+        if (isSlotVoter && !ps.canManage) {
+          return null
+        }
+
+        return (
+          <span
+            className={`day-raid-run-status day-raid-rally ${isPastDay ? 'is-auto' : ''}`}
+            title={ps.disabledReason || (isPastDay ? '준비 확인 없이 지난 요일이에요.' : `누르면 이 시간대${ps.label ? ` ${ps.label}` : ''} 인원에게 준비 확인을 보내요.`)}
+          >
+            <button
+              type="button"
+              className="day-raid-rally-button"
+              disabled={!ps.canEdit}
+              onClick={() => handleRallyClick(run, 'call', rosterNicknames)}
+            >
+              📣 준비 확인
+            </button>
+          </span>
+        )
+      }
+
+      return (
+        <span
+          className={`day-raid-run-status day-raid-rally ${isGathered ? 'is-yes' : 'is-pending'}`}
+          title={isGathered
+            ? `출발: ${departedNicknames.join(', ') || '없음'} · 확인 시작 ${runRecord.rallyCalledBy ?? '-'}`
+            : `확인 시작 ${runRecord.rallyCalledBy ?? '-'} · 기다리는 중: ${waitingNicknames.join(', ') || '없음'}`}
+        >
+          <span className="day-raid-run-label">
+            {isGathered
+              ? getDepartLabel(checkedCount, departedNicknames.length, rosterNicknames.length)
+              : `준비 ${checkedCount}/${rosterNicknames.length}`}
+          </span>
+          {/* 횟수 제한 레이드는 준비 완료를 누른 사람만 차감되므로, 시작한 뒤에 온 사람도 누를 수 있게 한다. */}
+          {(!isGathered || (hasWeeklyLimit && !isMeChecked)) && ps.isMine && (
+            <button
+              type="button"
+              className={`day-raid-rally-button ${isMeChecked ? 'active' : ''}`}
+              aria-pressed={isMeChecked}
+              disabled={!ps.canEdit}
+              onClick={() => handleRallyClick(run, isMeChecked ? 'uncheck' : 'check', rosterNicknames)}
+            >
+              {isMeChecked ? '준비 취소' : '✓ 준비 완료'}
+            </button>
+          )}
+          {/* 안 오는 사람이 있어도 클리어 표시까지 막히지 않게 한다. */}
+          {/* 미준비 인원이 신청을 지워 전원이 준비됐는데 전원 준비로 안 넘어간 경우에도 여기서 넘어갈 수 있다. */}
+          {!isGathered && ps.isMine && checkedCount > 0 && (
+            <button
+              type="button"
+              className="day-raid-rally-button"
+              title="아직 준비하지 않은 사람을 기다리지 않고 전원 준비로 넘어가요."
+              disabled={!ps.canEdit}
+              onClick={() => handleRallyClick(run, 'start', rosterNicknames)}
+            >
+              ▶ 이 인원으로 시작
+            </button>
+          )}
+          {isGathered && ps.canManage && (
+            <button
+              type="button"
+              className="day-raid-rally-button"
+              title="실제로 출발한 사람을 고쳐요."
+              disabled={!ps.canEdit}
+              onClick={() => handleRallyClick(run, 'members', rosterNicknames)}
+            >
+              출발 인원
+            </button>
+          )}
+          {/* 인원이 늘었을 때 디스코드로 한 번 더 알린다. (파티마다 준비 확인 알림 최대 2번) */}
+          {supabase && !isGathered && (runRecord.rallyNotifyCount ?? 0) < 2 && (!isSlotVoter || ps.canManage) && (
+            <button
+              type="button"
+              className="day-raid-rally-button"
+              title={ps.disabledReason || '디스코드로 준비 확인을 한 번 더 보내요.'}
+              disabled={!ps.canEdit}
+              onClick={() => handleRallyClick(run, 'remind', rosterNicknames)}
+            >
+              📣 다시 알림
+            </button>
+          )}
+          {(!isSlotVoter || ps.canManage) && (
+            <button
+              type="button"
+              className={isMobile ? 'day-raid-rally-button' : 'day-raid-run-button'}
+              aria-label={`${formatTimeLabel(time)}${ps.label ? ` ${ps.label}` : ''} 준비 확인 취소`}
+              title={ps.disabledReason || '준비 확인 취소'}
+              disabled={!ps.canEdit}
+              onClick={() => handleRallyClick(run, 'cancel', rosterNicknames)}
+            >
+              {isMobile ? '확인 취소' : '×'}
+            </button>
+          )}
+        </span>
+      )
+    }
+    const renderRunStatus = (ps, field, fieldLabel) => {
+      const value = ps.runRecord?.[field] ?? null
+      const changedBy = ps.runRecord?.clearedBy
+      const isLocked = !ps.isGathered
+      const disabledReason = ps.disabledReason || (isLocked ? describeAuthResult('not_gathered') : '')
+
+      return (
+        <span
+          className={`day-raid-run-status ${value ? `is-${value === 'O' ? 'yes' : 'no'}` : ''}`}
+          title={disabledReason || (value && changedBy ? `${fieldLabel} ${value} · ${changedBy}` : `${fieldLabel} 여부`)}
+        >
+          <span className="day-raid-run-label">{fieldLabel}</span>
+          {['O', 'X'].map((option) => (
+            <button
+              key={option}
+              type="button"
+              className={`day-raid-run-button ${value === option ? 'active' : ''}`}
+              aria-pressed={value === option}
+              aria-label={`${formatTimeLabel(time)}${ps.label ? ` ${ps.label}` : ''} ${fieldLabel} ${option}`}
+              disabled={!ps.canEdit || isLocked}
+              onClick={() => handleRunStatusClick(ps.run, field, option)}
+            >
+              <LeadMark value={option} />
+            </button>
+          ))}
+        </span>
+      )
+    }
+
+    // 접힌 줄에는 지금 할 일이 있을 때만 버튼을 보여 준다. (내 시간의 준비 확인 · 출발 · 클리어)
+    // 0/5가 되어 신청이 빠졌어도 출발한 내 캐릭터가 있으면 클리어 · 되돌리기를 바로 누를 수 있게 연다.
+    const isMyDeparted = !isSlotVoter && partyStates.some((ps) => myCharacters.some((name) => ps.rallyCheckins.includes(name)))
+    const isActionOpen = isExpanded
+      || (!isSidePanelMode && isSlotVoter && (isAnyRallyCalled || isAnyCleared || (canCallRally && !isPastSlot(day, time))))
+      || (!isSidePanelMode && isMyDeparted && (isAnyRallyCalled || isAnyCleared))
+    // 내 시간이 아닌 줄의 진행 상태는 짧은 글자로만 보여 준다. (2파티면 파티마다)
+    const getProgressText = (ps) => (
+      ps.runRecord?.cleared === 'O' ? '클리어'
+        : ps.runRecord?.cleared === 'X' ? '실패'
+        : ps.isGathered ? '출발' : ps.isRallyCalled ? '준비 중' : ''
+    )
+    const progressText = isActionOpen ? ''
+      : partyStates
+        .map((ps) => [ps.label, getProgressText(ps)])
+        .filter(([, text]) => text)
+        .map(([label, text]) => (label ? `${label} ${text}` : text))
+        .join(' · ')
+    const isProgressFailed = partyStates.every((ps) => ps.runRecord?.cleared === 'X' || !getProgressText(ps))
+      && partyStates.some((ps) => ps.runRecord?.cleared === 'X')
+
+    return (
+      <div key={`${idPrefix}${rowKey}`} id={`${idPrefix}day-raid-row-${rowKey}`} className={`day-raid-time-row ${isExpanded ? 'expanded' : ''} ${isSlotVoter ? 'is-mine' : ''} ${isSideSelected ? 'is-selected' : ''}`}>
+        <div className="day-raid-time-head">
+        <button
+          type="button"
+          className="day-raid-time-toggle"
+          aria-expanded={isExpanded}
+          title={isExpanded ? '접기' : `${formatTimeLabel(time)} 인원 펼치기`}
+          onClick={() => {
+            // 오른쪽 칸에 펼친 줄은 접지 않는다.
+            if (forceOpen) {
+              return
+            }
+
+            // PC에서 오른쪽 칸이 상세로 열려 있으면 줄 안에서 펼치지 않고 오른쪽 칸에 보여 준다.
+            if (isSidePanelMode) {
+              selectSideSlot(slotRun)
+              return
+            }
+
+            setExpandedSummaryRows((prev) => ({ ...prev, [rowKey]: !prev[rowKey] }))
+          }}
+        >
+          <span className={`day-raid-time-tag ${isFullSlot ? 'is-full' : ''}`}>
+            {formatTimeLabel(time)}
+            <span className="day-raid-time-count">{formatArrangementHeadcount(slotArrangement, slotFullSize)}</span>
+          </span>
+          {isSlotVoter && <span className="my-slot-badge">내 시간{hasMultipleParties && myParty ? ` · ${getPartyGroupLabel(raidName, myParty)}` : ''}</span>}
+          {renderConfirmCount(slotRun, slotArrangement)}
+          {!hasLeader && <span className="slot-warn" title="리딩 가능한 사람이 없어요">리더 없음</span>}
+          {progressText && <span className={`day-raid-progress ${isProgressFailed ? 'is-failed' : ''}`}>{progressText}</span>}
+          {!isExpanded && (
+            <span className="day-raid-icon-stack" aria-hidden="true">
+              {previewVoters.map((member) => (
+                <img
+                  key={`${rowKey}-${member.nickname}-${member.className}`}
+                  src={getClassIconPath(member.className)}
+                  alt=""
+                  className={`day-raid-stack-icon ${member.leadReady === 'O' ? 'is-leader' : ''}`}
+                />
+              ))}
+              {hiddenCount > 0 && <span className="day-raid-stack-more">+{hiddenCount}</span>}
+            </span>
+          )}
+          <span className="day-raid-toggle-arrow" aria-hidden="true">
+            {isExpanded ? '▴' : '▾'}
+          </span>
+        </button>
+        {renderJoinButton(slotRun, slotPeople.length, 'is-compact')}
+        {/* 리딩 가능으로 신청한 칸은 오른쪽 위에 '배치'. (이미 신청한 칸이라 참여 버튼과 함께 나오지 않는다)
+            모바일은 이 카드 안에서 바로 바꾸고, PC는 아래 파티 표의 그 칸으로 내려가 끌어 옮긴다. */}
+        {slotArranger && !isRowArranging && showInlineExtras && (
+          <button
+            type="button"
+            className="slot-arrange-button is-entry day-raid-arrange-button"
+            aria-label={`${day}요일 ${formatTimeLabel(time)} ${raidName} ${difficulty} ${mode} 배치 바꾸기`}
+            title="사람을 옮겨 공대 · 파티 · 대기를 바꿔요. 모두에게 같은 배치로 보여요."
+            onClick={() => {
+              if (isMobile) {
+                setArrangingSlot({ key: getSlotLayoutKey(slotRun), picked: null })
+                return
+              }
+
+              openSlotArrangement(slotRun)
+            }}
+          >
+            <span className="slot-arrange-icon" aria-hidden="true">⇄</span> 배치
+          </button>
+        )}
+        </div>
+        {/* 전날부터 시작 전까지 내 시간대에 참여 확정 · 일정 변경 버튼, 그리고 일정 변경한 사람 줄 */}
+        {isSlotVoter && showInlineExtras && renderConfirmBar(slotRun, mySlotNickname)}
+        {showInlineExtras && renderChangedLine(slotRun, slotPeople)}
+        {/* 버튼은 내가 신청한 시간대에만 보인다. 남의 시간대는 이미 진행된 준비 · 클리어 기록만 보여 준다.
+            클리어는 전원 준비가 끝나야 고를 수 있어서 그 전에는 숨긴다. 2파티면 파티마다 한 줄씩 보여 준다. */}
+        {isActionOpen && (isSlotVoter || isAnyRallyCalled || isAnyCleared) && partyStates.map((ps) => {
+          const rallyNode = (isSlotVoter || ps.isRallyCalled) ? renderRally(ps) : null
+          const showClear = ps.isGathered || Boolean(ps.runRecord?.cleared)
+
+          if (!rallyNode && !showClear) {
+            return null
+          }
+
+          return (
+            <Fragment key={ps.runKey}>
+              <div className={`day-raid-run-row ${ps.label ? 'has-party' : ''}`}>
+                {ps.label && <span className={`day-raid-party-tag ${ps.isMine ? 'is-mine' : ''}`}>{ps.label}</span>}
+                {rallyNode}
+                {showClear && (hasWeeklyLimit
+                  ? renderClearCounter({ run: ps.run, record: ps.runRecord, canEdit: ps.canEdit && ps.isGathered, disabledReason: ps.disabledReason || (ps.isGathered ? '' : describeAuthResult('not_gathered')), partyLabel: ps.label })
+                  : renderRunStatus(ps, 'cleared', '클리어'))}
+              </div>
+              {hasWeeklyLimit && (ps.isGathered || ps.runRecord?.cleared === 'O') && renderClearEntries(ps.run, ps.runRecord, ps.rosterNicknames, ps.departedNicknames)}
+              {/* 호출 중에는 아직 체크하지 않은 인원을 펼치지 않아도 보이게 한다. (모바일은 마우스 올리기가 없음) */}
+              {ps.isRallyCalled && !ps.isGathered && ps.waitingNicknames.length > 0 && (
+                <div className="day-raid-rally-waiting">
+                  <span className="day-raid-rally-waiting-label">{ps.label ? `${ps.label} ` : ''}아직 {ps.waitingNicknames.length}명</span>
+                  {ps.waitingNicknames.map((name) => (
+                    <span
+                      key={`${ps.runKey}-waiting-${name}`}
+                      className={`day-raid-rally-waiting-name ${myCharacters.includes(name) ? 'is-me' : ''}`}
+                    >
+                      {name}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </Fragment>
+          )
+        })}
+        {/* 모바일에서 배치를 바꾸는 중이면 명단 대신 공대 · A/B · 대기 보드를 보여 준다. */}
+        {isRowArranging && (
+          <div className="day-raid-arrange-board">
+            {renderArrangeHint()}
+            {renderPartyBoard({ slot: slotRun, arrangement: slotArrangement, arrangerNickname: slotArranger, isArranging: true, keyPrefix: `${rowKey}-board` })}
+            {renderArrangeActions({ slot: slotRun, arrangement: slotArrangement, arrangerNickname: slotArranger })}
+          </div>
+        )}
+        {isExpanded && !isRowArranging && (
+          <div className="day-raid-members">
+            {partyStates.map((ps) => (
+              <Fragment key={`${rowKey}-party-${ps.party}`}>
+                {ps.label && (
+                  <span className="day-raid-overflow-label day-raid-party-label">
+                    {ps.label} ({ps.partyMembers.length}/{slotFullSize})
+                  </span>
+                )}
+                {timeVoters.filter((member) => ps.rosterNicknames.includes(member.nickname)).map((member) => renderMember(
+                  member,
+                  `${rowKey}-p${ps.party}`,
+                  ps.isRallyCalled ? (ps.rallyCheckins.includes(member.nickname) ? 'checked' : 'waiting') : undefined,
+                  getConfirmState(member),
+                ))}
+              </Fragment>
+            ))}
+            {waitingPeople.length > 0 && (
+              <span className="day-raid-overflow-label">대기 (신청 순)</span>
+            )}
+            {waitingPeople.map((member) => renderMember(member, `${rowKey}-overflow`, undefined, getConfirmState(member)))}
+          </div>
+        )}
+      </div>
+    )
+  }
+
+  // 내 다음 레이드 카드 (준비 확인 · 준비 완료 · +1 클리어 버튼). 모바일과 PC 자세히 보기는 화면 위, PC 간단히 보기는 왼쪽 '지금 할 일'에 둔다.
+  const nextRaidCardNode = (
+    <article className={`summary-card next-raid-card ${nextRaidNeedsMe ? 'needs-action' : ''} ${!nextRaidSlot && dataLoadState === 'ready' ? 'is-empty' : ''}`}>
+      <span className="label">{nextRaidNeedsMe ? '준비 확인 요청이 왔어요' : '내 다음 레이드'}</span>
+      {nextRaidSlot ? (
+        <>
+          <strong>
+            {nextRaidSlot.day}요일 {formatTimeLabel(nextRaidSlot.time)} · {nextRaidSlot.raidName} {nextRaidSlot.difficulty} {nextRaidSlot.mode}
+          </strong>
+          <small>
+            {formatTimeUntil(nextRaidSlot.startTime - currentTime.getTime())}
+            {` · ${nextRaidSlot.headcountText} · 리딩 ${nextRaidSlot.leaderCount}명`}
+            {nextRaidSlot.partyLabel && ` · ${nextRaidSlot.partyLabel}`}
+            {nextRaidSlot.nickname !== loggedInNickname && ` · ${nextRaidSlot.nickname}`}
+          </small>
+          <div className="next-raid-actions">
+            {!nextRaidSlot.isRallyCalled ? (
+              nextRaidSlot.canCallRally ? (
+                <button
+                  type="button"
+                  className="day-raid-rally-button"
+                  disabled={savingRunKey === nextRaidSlot.runKey}
+                  onClick={() => handleRallyClick(nextRaidSlot.run, 'call', nextRaidSlot.voterNicknames)}
+                >
+                  📣 준비 확인 시작
+                </button>
+              ) : (
+                <span className="next-raid-hint">시작 1시간 전부터 준비 확인을 할 수 있어요</span>
+              )
+            ) : nextRaidSlot.isGathered ? (
+              <>
+                <span className="next-raid-status is-yes">
+                  {getDepartLabel(nextRaidSlot.checkedCount, nextRaidSlot.departedCount, nextRaidSlot.voterNicknames.length)}
+                </span>
+                {/* 에라쿠스는 여러 번 눌러야 해서 맨 위 카드에서 바로 누를 수 있게 한다. */}
+                {getRaidWeeklyLimit(nextRaidSlot.raidName) > 0 && (
+                  <>
+                    {renderClearCounter({
+                      run: nextRaidSlot.run,
+                      record: nextRaidSlot.runRecord,
+                      canEdit: savingRunKey !== nextRaidSlot.runKey,
+                      labelPrefix: '내 다음 레이드 ',
+                      isLarge: true,
+                    })}
+                    <span className="next-raid-left">
+                      내 남은 횟수 {renderEntriesLeft(nextRaidSlot.raidName, nextRaidSlot.nickname)}
+                    </span>
+                  </>
+                )}
+              </>
+            ) : (
+              <>
+                <span className="next-raid-status is-pending">
+                  준비 {nextRaidSlot.checkedCount}/{nextRaidSlot.voterNicknames.length}
+                </span>
+                {!nextRaidSlot.isWaitlisted && (
+                  <button
+                    type="button"
+                    className={`day-raid-rally-button ${nextRaidSlot.isMeChecked ? 'active' : 'is-primary'}`}
+                    aria-pressed={nextRaidSlot.isMeChecked}
+                    disabled={savingRunKey === nextRaidSlot.runKey}
+                    onClick={() => handleRallyClick(nextRaidSlot.run, nextRaidSlot.isMeChecked ? 'uncheck' : 'check', nextRaidSlot.voterNicknames)}
+                  >
+                    {nextRaidSlot.isMeChecked ? '준비 취소' : '✓ 준비 완료'}
+                  </button>
+                )}
+              </>
+            )}
+            <button type="button" className="next-raid-link" onClick={() => openSlotInDaySummary(nextRaidSlot)}>
+              현황 보기
+            </button>
+          </div>
+          {laterRaidSlots.length > 0 && (
+            <small className="next-raid-later">
+              이후: {laterRaidSlots.slice(0, 2).map((slot) => `${slot.day} ${formatTimeLabel(slot.time)} ${slot.raidName} ${slot.difficulty}`).join(' / ')}
+              {laterRaidSlots.length > 2 && ` 외 ${laterRaidSlots.length - 2}건`}
+            </small>
+          )}
+        </>
+      ) : (
+        <>
+          <strong>{getEmptyText('이번 주 남은 신청 없음')}</strong>
+          {dataLoadState === 'ready' && (
+            <small>
+              {restorableSchedules.length > 0
+                ? '내 시간 등록에서 지난 신청을 불러와 다시 등록할 수 있어요.'
+                : '내 시간 등록에서 가능한 시간을 골라 주세요.'}
+            </small>
+          )}
+        </>
+      )}
+    </article>
+  )
+
+  // 지금 할 일로 모으는 안내들: 모바일은 원래 자리, PC는 왼쪽 내 칸에 둔다.
+  // 내 파티 일정 변경 + 참여 확정 필요
+  const myNoticesNode = (
+    <>
+      {/* 내 시간대에서 다른 사람이 일정 변경으로 빠졌을 때 (같은 파티 사람에게만, [확인]을 누르면 사라진다) */}
+      {myPartyChanges.length > 0 && (
+        <div className="confirm-needed party-change-notice" role="region" aria-label="내 파티 일정 변경">
+          <div className="confirm-needed-head">
+            <strong>내 파티 일정 변경 <span className="confirm-needed-count">{myPartyChanges.length}건</span></strong>
+            <small>빠진 자리는 대기자가 올라오거나 비어 있어요. 인원을 확인해 주세요.</small>
+            {myPartyChanges.length > 1 && (
+              <button type="button" className="text-link-button" onClick={() => dismissPartyChanges(myPartyChanges)}>모두 확인</button>
+            )}
+          </div>
+          {myPartyChanges.map((entry) => (
+            <div key={getChangeSeenKey(entry)} className="party-change-item">
+              <span className="party-change-slot">
+                <strong>{entry.day} {formatTimeLabel(entry.time)}</strong> {entry.raidName} {entry.difficulty} · {entry.mode}
+                <small> · {entry.nickname}님 일정 변경 · 지금 {formatArrangementHeadcount(getSlotArrangement(entry), getRaidFullSize(entry.raidName))}</small>
+              </span>
+              <span className="confirm-needed-actions">
+                <button type="button" className="secondary-button small-toggle" onClick={() => dismissPartyChanges([entry])}>
+                  확인
+                </button>
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+      {/* 전날부터 시작 4시간 전까지: 내 신청 중 아직 참여 확정하지 않은 시간대 */}
+      {myPendingConfirms.length > 0 && (
+        <div className="confirm-needed" role="region" aria-label="참여 확정 필요">
+          <div className="confirm-needed-head">
+            <strong>참여 확정이 필요해요 <span className="confirm-needed-count">{myPendingConfirms.length}건</span></strong>
+            <small>마감 전까지 눌러 주세요. 못 가게 됐으면 '일정 변경'을 눌러요.</small>
+          </div>
+          {myPendingConfirms.map(({ nickname, slot }) => (
+            <div key={`${nickname}-${getSlotLayoutKey({ ...slot, weekStart: weekStartKey })}`} className="confirm-needed-item">
+              <span className="confirm-needed-slot">
+                <strong>{slot.day} {formatTimeLabel(slot.time)}</strong> {slot.raidName} {slot.difficulty} · {slot.mode}
+                {nickname !== loggedInNickname && <small> · {nickname}</small>}
+                <small className="confirm-needed-deadline"> · {formatConfirmDeadline(getConfirmWindow(weekDates, slot.day, slot.time).closesAt)}까지</small>
+              </span>
+              <span className="confirm-needed-actions">
+                <button type="button" className="primary-button small-toggle" disabled={isSaving} onClick={() => applySlotStatus(slot, 'confirm')}>
+                  참여 확정
+                </button>
+                <button type="button" className="secondary-button small-toggle" disabled={isSaving} onClick={() => applySlotStatus(slot, 'change')}>
+                  일정 변경
+                </button>
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+    </>
+  )
+
+  // 내가 출발한 레이드와 같은 시간에 남은 다른 신청
+  const overlapNoticesNode = overlapNotices.map(({ key, departed, slot }) => (
+    <section key={key} className="overlap-notice" role="status" aria-label="같은 시간 다른 신청">
+      <p>
+        <strong>{departed.raidName} {departed.difficulty}</strong>에 출발했어요. 같은 시간({slot.day} {formatTimeLabel(slot.time)})의{' '}
+        <strong>{slot.raidName} {slot.difficulty} {slot.mode}</strong>
+        {slot.nickname !== loggedInNickname && ` (${slot.nickname})`} 신청을 뺄까요? 빼면 대기자가 들어올 수 있어요.
+      </p>
+      <div className="overlap-notice-actions">
+        <button type="button" className="secondary-button small-toggle" onClick={() => dismissOverlap(key)}>그대로 두기</button>
+        <button type="button" className="primary-button small-toggle" disabled={isSaving} onClick={() => removeOverlapSlot(slot)}>신청 빼기</button>
+      </div>
+    </section>
+  ))
+
+  // 지난 신청 불러오기
+  const restoreCalloutNode = restorableSchedules.length > 0 && (
+    <div className="restore-callout">
+      <div className="restore-callout-text">
+        <strong>지난 신청 {restorableSchedules.length}건이 있어요</strong>
+        <span>{restorableSchedules.map((entry) => formatScheduleKey(getScheduleKey(entry))).join(' / ')}</span>
+      </div>
+      <button
+        type="button"
+        className="secondary-button small-toggle"
+        onClick={openRestoreConfirm}
+        disabled={isSaving}
+      >
+        불러오기
+      </button>
+    </div>
+  )
+
+  // 내 신청 목록: 신청 폼 맨 아래. PC 간단히 보기는 왼쪽 칸이 한 화면에 들어가도록 접어 두고 '보기'로 펼친다.
+  // (이번 주 일정은 오른쪽 칸의 '내 이번 주 일정'에서 늘 보인다)
+  const isSavedListFolded = isCompactView && !savedListOpen
+  const savedScheduleNode = (
+    <div className={`selected-summary saved-schedule-list ${isSavedListFolded ? 'is-folded' : ''}`}>
+      <div className="saved-schedule-head">
+        <h3>내 신청 목록</h3>
+        {mySavedSchedules.length > 0 && <span className="saved-schedule-count">{mySavedSchedules.length}건</span>}
+        {isCompactView && mySavedSchedules.length > 0 && (
+          <button
+            type="button"
+            className="text-link-button saved-schedule-toggle"
+            aria-expanded={!isSavedListFolded}
+            onClick={() => setSavedListOpen((prev) => !prev)}
+          >
+            {isSavedListFolded ? '보기 ▾' : '접기 ▴'}
+          </button>
+        )}
+      </div>
+      {isSavedListFolded ? null : mySavedSchedules.length > 0 ? (
+        <>
+          <p className="saved-schedule-hint">
+            {isMobile
+              ? "시간을 고치려면 '수정'을 눌러 주세요."
+              : '시간을 누르면 그 시간만, 요일을 누르면 그 요일 전체를 지울 수 있어요.'}
+          </p>
+          <ul>
+            {mySavedSchedules.map((entry) => {
+              const entryKey = getScheduleKey(entry)
+              const isEditing = entryKey === currentScheduleKey
+              const isUnsaved = unsavedScheduleKeys.includes(entryKey)
+
+              return (
+                <li
+                  key={entryKey}
+                  className={`saved-schedule-item raid-${raidOptions.find((raid) => raid.label === entry.raidName)?.id ?? 'muspel'}${entry.attendance !== '참' ? ' is-absent' : ''}${isEditing ? ' is-editing' : ''}`}
+                >
+                  <div className="saved-schedule-top">
+                    <div className="saved-schedule-title">
+                      <strong>{entry.raidName}</strong>
+                      <span className={`saved-schedule-tag ${entry.difficulty === '어려움' ? 'tag-hard' : 'tag-normal'}`}>{entry.difficulty}</span>
+                      <span className="saved-schedule-tag">{entry.mode}</span>
+                      {entry.attendance !== '참' && <span className="saved-schedule-tag tag-absent">불참</span>}
+                      {isUnsaved && <span className="saved-schedule-tag tag-unsaved">저장 안 됨</span>}
+                      {getEntriesLeft(entry.raidName, entry.nickname) === 0 && <span className="saved-schedule-tag tag-exhausted">횟수 소진</span>}
+                    </div>
+                    <div className="saved-schedule-actions">
+                      <button
+                        type="button"
+                        className="saved-schedule-edit"
+                        onClick={() => editSavedSchedule(entry)}
+                        disabled={isEditing && !isMobile}
+                        aria-label={`${entry.raidName} ${entry.difficulty} ${entry.mode} 신청 수정`}
+                      >
+                        {isEditing ? '수정 중' : '수정'}
+                      </button>
+                      <button
+                        type="button"
+                        className="saved-schedule-delete"
+                        onClick={() => deleteWithUndo(entry)}
+                        aria-label={`${entry.raidName} ${entry.difficulty} ${entry.mode} 신청 삭제`}
+                      >
+                        삭제
+                      </button>
+                    </div>
+                  </div>
+                  <div className="saved-slot-days">
+                    {weekdayNames
+                      .filter((day) => (entry.dayTimeSelection?.[day] ?? []).length > 0)
+                      .map((day) => (
+                        <div key={day} className="saved-slot-day">
+                          {/* 모바일은 스크롤하다 잘못 눌러 지워지지 않도록 보기 전용으로 두고, '수정'에서 고치게 한다. */}
+                          {isMobile ? (
+                            <span className={`saved-slot-day-tag${day === '토' ? ' is-sat' : ''}${day === '일' ? ' is-sun' : ''}`}>{day}</span>
+                          ) : (
+                          <button
+                            type="button"
+                            className={`saved-slot-day-label${day === '토' ? ' is-sat' : ''}${day === '일' ? ' is-sun' : ''}`}
+                            onClick={() => deleteWithUndo({ entry, day, time: null })}
+                            title={`${day}요일 시간 전체 삭제`}
+                            aria-label={`${day}요일 시간 전체 삭제`}
+                          >
+                            {day}
+                          </button>
+                          )}
+                          <div className="saved-slot-times">
+                            {[...entry.dayTimeSelection[day]]
+                              .sort((a, b) => timeSlots.indexOf(a) - timeSlots.indexOf(b))
+                              .map((time) => (isMobile ? (
+                                <span key={time} className="saved-slot-tag">{formatTimeLabel(time)}</span>
+                              ) : (
+                                <button
+                                  key={time}
+                                  type="button"
+                                  className="saved-slot-chip"
+                                  onClick={() => deleteWithUndo({ entry, day, time })}
+                                  aria-label={`${day}요일 ${formatTimeLabel(time)} 삭제`}
+                                >
+                                  <span className="saved-slot-chip-time">{formatTimeLabel(time)}</span>
+                                  <span className="saved-slot-chip-x" aria-hidden="true">×</span>
+                                </button>
+                              )))}
+                          </div>
+                        </div>
+                      ))}
+                  </div>
+                </li>
+              )
+            })}
+          </ul>
+          <button type="button" className="secondary-button saved-schedule-clear" onClick={() => setClearAllConfirmOpen(true)}>
+            내 신청 전체 삭제
+          </button>
+        </>
+      ) : (
+        <p className="saved-schedule-empty">아직 신청이 없어요.</p>
+      )}
+    </div>
+  )
+
+  // 신청 폼: 모바일은 신청 탭, PC는 오른쪽 칸의 신청에 둔다.
+  const formPanelNode = (
+    <section className="panel form-panel" data-section="form">
+      {/* 쓰는 방법은 '사용 가이드'(PC는 앱 이름 옆, 휴대폰은 메뉴)에서 본다. 예전의 '?' 글 도움말은 없앴다. */}
+      <div className="panel-header">
+        <h2>내 레이드 신청</h2>
+      </div>
+
+      {isMobile && restoreCalloutNode}
+
+      <div className="form-section">
+        {renderStepTitle(1, isCharacterInfoComplete, '내 캐릭터')}
+
+        {isCharacterInfoComplete && !characterEditOpen ? (
+          <div className="character-summary">
+            <img src={getClassIconPath(profile.className)} alt="" className="character-summary-icon" />
+            <span className="character-summary-text">
+              <strong>{currentNickname}</strong>
+              <span>{profile.className} · {profile.power} · {profile.leadReady === 'O' ? '리딩 가능' : '리딩 불가'}</span>
+            </span>
+            <button type="button" className="secondary-button small-toggle" onClick={() => setCharacterEditOpen(true)}>
+              {myAltNicknames.length > 0 ? '캐릭터 · 정보 변경' : '정보 수정'}
+            </button>
+          </div>
+        ) : (
+          <>
+        {/* 모바일은 고칠 수 없는 닉네임 칸을 빼서 입력할 것만 보이게 한다. (부캐가 있으면 캐릭터를 골라야 하니 둔다) */}
+        {(!isMobile || myAltNicknames.length > 0) && (
+        <div className="field-group">
+          <div className="field-label-row">
+            <label htmlFor="nickname">{myAltNicknames.length > 0 ? '캐릭터' : '닉네임'}</label>
+            {supabase && (
+              <button type="button" className="alt-manage-button" onClick={openAltManager}>
+                부캐 관리{myAltNicknames.length > 0 ? ` (${myAltNicknames.length})` : ''}
+              </button>
+            )}
+          </div>
+          {myAltNicknames.length > 0 ? (
+            <select
+              id="nickname"
+              value={currentNickname}
+              onChange={(event) => confirmDiscardUnsaved() && switchCharacter(event.target.value)}
+              title="신청할 캐릭터를 골라요. 부캐도 본캐 비밀번호로 저장돼요."
+            >
+              {myCharacters.map((nickname) => (
+                <option key={nickname} value={nickname}>
+                  {nickname === loggedInNickname ? `${nickname} (본캐)` : `${nickname} (부캐)`}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <input
+              id="nickname"
+              type="text"
+              value={profile.nickname}
+              readOnly
+              title="닉네임은 로그인한 닉네임으로 고정돼요."
+            />
+          )}
+        </div>
+        )}
+
+        <div className="two-column">
+          <div className="field-group">
+            <label htmlFor="className">직업</label>
+            <select
+              id="className"
+              value={profile.className}
+              onChange={(event) => updateCharacterField('className', event.target.value)}
+            >
+              <option value="" disabled>선택</option>
+              {classOptions.map((className) => (
+                <option key={className} value={className}>
+                  {className}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="field-group">
+            <label htmlFor="power">전투력</label>
+            {/* 직접 입력한다. 알아볼 수 있는 값이면 "950k" · "1250M" 형식으로 바꿔 두고, 칸을 벗어나면 그 형식으로 보여준다. */}
+            <input
+              id="power"
+              type="text"
+              inputMode="decimal"
+              autoComplete="off"
+              placeholder="예: 950, 1250"
+              value={powerDraft ?? profile.power}
+              aria-invalid={powerError}
+              onChange={(event) => {
+                setPowerDraft(event.target.value)
+                setPowerError(false)
+                updateCharacterField('power', parsePowerInput(event.target.value) ?? '')
+              }}
+              onBlur={() => {
+                // 잘못 쓴 값은 지우지 않고 남겨 두어 고칠 수 있게 한다.
+                if (powerDraft !== null && powerDraft.trim() !== '' && !parsePowerInput(powerDraft)) {
+                  setPowerError(true)
+                } else {
+                  setPowerDraft(null)
+                }
+              }}
+            />
+            {powerError && (
+              <p className="field-hint field-error">{POWER_MIN_K} ~ {POWER_MAX_K} 사이 숫자로 입력해 주세요. (예: 950, 1250)</p>
+            )}
+          </div>
+        </div>
+
+        <div className="field-group">
+          <label>리딩 여부</label>
+          <div className="chip-grid segmented" role="group" aria-label="리딩 여부">
+            {[['O', '리딩 가능'], ['X', '리딩 불가']].map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                className={profile.leadReady === value ? 'chip active' : 'chip'}
+                aria-pressed={profile.leadReady === value}
+                onClick={() => updateCharacterField('leadReady', value)}
+              >
+                <span className="chip-lead-mark"><LeadMark value={value} /></span>
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {isCharacterInfoComplete && (
+          <button type="button" className="text-link-button character-collapse-button" onClick={() => setCharacterEditOpen(false)}>
+            한 줄로 접기
+          </button>
+        )}
+          </>
+        )}
+
+        {/* 신청마다 직업 · 전투력 · 리딩이 따로 저장되므로, 바꾼 값이 아직 안 들어간 신청이 있으면 한 번에 반영할 수 있게 한다. */}
+        {outdatedCharacterSchedules.length > 0 && (
+          <div className="character-sync-notice">
+            <span>
+              저장된 신청 {outdatedCharacterSchedules.length}건이 예전 캐릭터 정보예요.
+            </span>
+            <button
+              type="button"
+              className="secondary-button small-toggle"
+              onClick={handleCharacterSyncClick}
+              disabled={isSaving}
+            >
+              모두 반영
+            </button>
+          </div>
+        )}
+      </div>
+
+      <div className="form-section" id="schedule-target-field">
+        {renderStepTitle(2, isScheduleTargetSelected, '신청할 레이드')}
+
+        {/* 신청이 여러 개면 여기서 바로 바꿔 가며 고친다. (하나뿐이면 로그인할 때 이미 불러와 있다) */}
+        {mySavedSchedules.length > 1 && (
+          <div className="field-group">
+            <label>내 신청 불러오기</label>
+            <div className="chip-grid" role="group" aria-label="내 신청 불러오기">
+              {mySavedSchedules.map((entry) => {
+                const entryKey = getScheduleKey(entry)
+
+                return (
+                  <button
+                    key={entryKey}
+                    type="button"
+                    className={entryKey === currentScheduleKey ? 'chip active' : 'chip'}
+                    aria-pressed={entryKey === currentScheduleKey}
+                    onClick={() => loadScheduleIntoForm(entry)}
+                  >
+                    {entry.raidName} {entry.difficulty} {entry.mode}
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+        )}
+
+        {(isMobile || isCompactView) && isScheduleTargetSelected && !targetEditOpen ? (
+          <div className="target-summary">
+            <strong>{selectedRaidLabel} · {profile.difficulty} · {profile.mode}</strong>
+            {renderEntriesLeft(selectedRaidLabel, currentNickname)}
+            <button type="button" className="secondary-button small-toggle" onClick={() => setTargetEditOpen(true)}>
+              변경
+            </button>
+          </div>
+        ) : (
+        <>
+        <div className={`field-group ${showTargetWarning && !selectedRaidLabel ? 'is-missing' : ''}`}>
+          <label>레이드</label>
+          <div className="chip-grid segmented raid-chip-grid" role="group" aria-label="레이드">
+            {raidOptions.map((raid) => {
+              const isPreOpen = Boolean(getPreOpenRaid(raid.label, currentTime))
+
+              return (
+                <button
+                  key={raid.id}
+                  type="button"
+                  className={`chip${selectedRaidLabel === raid.label ? ' active' : ''}${isPreOpen ? ' is-pre-open' : ''}`}
+                  aria-pressed={selectedRaidLabel === raid.label}
+                  aria-haspopup={isPreOpen ? 'dialog' : undefined}
+                  onClick={() => {
+                    // 오픈 전 레이드는 한 번 확인한 뒤에 고른다. (이미 골라 둔 상태면 다시 묻지 않는다)
+                    if (isPreOpen && selectedRaidLabel !== raid.label) {
+                      setPreOpenConfirm({ raid, onConfirm: () => selectFormRaid(raid) })
+                      return
+                    }
+
+                    selectFormRaid(raid)
+                  }}
+                >
+                  {raid.tag ? <span className="raid-chip-label">{raid.label}<br /><small>{raid.tag}</small></span> : raid.label}
+                  {isPreOpen && <small className="upcoming-date">{raid.openLabel} 오픈 · 미리 신청</small>}
+                </button>
+              )
+            })}
+            {upcomingRaids.map((raid) => (
+              <button
+                key={raid.id}
+                type="button"
+                className="chip upcoming"
+                aria-haspopup="dialog"
+                onClick={() => notifyUpcomingRaid(raid)}
+              >
+                <span className="upcoming-label">{raid.label}<br />{raid.tag}</span>
+                <small className="upcoming-date">{raid.openDate} 오픈 예정</small>
+              </button>
+            ))}
+          </div>
+
+          {/* 입장 조건이 있는 레이드(루드라 챌린지 1.2M 이상): 조건과, 지금 전투력이 모자라면 그 사실을 알린다. */}
+          {getRaidMinPowerK(selectedRaidLabel) > 0 && (
+            <p className={`field-hint raid-requirement${profile.power && isBelowRaidMinPower(selectedRaidLabel, profile.power) ? ' is-warn' : ''}`}>
+              입장 조건: {formatRaidMinPower(selectedRaidLabel)}
+              {profile.power && isBelowRaidMinPower(selectedRaidLabel, profile.power) && ` · 지금 전투력(${profile.power})으로는 신청할 수 없어요`}
+            </p>
+          )}
+
+          {/* 횟수 제한 레이드(에라쿠스 주 5회): 이 캐릭터의 남은 횟수와 직접 조정 */}
+          {currentEntryUsage && currentNickname && (
+            <div className={`entries-left-panel${currentEntryUsage.left === 0 ? ' is-empty' : ''}`}>
+              <div className="entries-left-text">
+                <span>
+                  이번 주 남은 횟수 <strong>{currentEntryUsage.left}/{currentEntryUsage.limit}</strong>
+                </span>
+                {/* 좁은 화면에서 항목 중간이 아니라 항목 사이에서 줄이 바뀌게 묶는다. */}
+                <small className="entries-left-detail">
+                  <span>클리어 차감 {currentEntryUsage.cleared}회</span>
+                  {currentEntryUsage.adjustment > 0 && <span>직접 차감 {currentEntryUsage.adjustment}회</span>}
+                  {currentEntryUsage.adjustment < 0 && <span>직접 복구 {-currentEntryUsage.adjustment}회</span>}
+                  <span>1~3단계 합산</span>
+                </small>
+                {currentEntryUsage.left === 0 && <small className="entries-left-warn">횟수를 다 써서 새 시간은 신청할 수 없어요.</small>}
+              </div>
+              {/* 버튼은 화면에 보이는 '남은 횟수' 기준이다. −1은 쓴 횟수 +1, +1은 쓴 횟수 −1로 저장한다. */}
+              <div className="entries-adjust" role="group" aria-label="남은 횟수 직접 조정">
+                <button
+                  type="button"
+                  className="secondary-button small-toggle"
+                  aria-label="남은 횟수 1회 줄이기"
+                  title="레기온 밖에서 돌았으면 남은 횟수를 줄여요"
+                  disabled={isAdjustingEntries || currentEntryUsage.left <= 0}
+                  onClick={() => adjustEntryCount(1)}
+                >
+                  −1
+                </button>
+                <button
+                  type="button"
+                  className="secondary-button small-toggle"
+                  aria-label="남은 횟수 1회 늘리기"
+                  title="클리어로 차감됐지만 실제로 안 들어갔으면 되돌려요"
+                  disabled={isAdjustingEntries || currentEntryUsage.used <= 0}
+                  onClick={() => adjustEntryCount(-1)}
+                >
+                  +1
+                </button>
+              </div>
+              <small className="entries-adjust-hint">레기온 밖에서 돌았으면 −1, 잘못 차감됐으면 +1</small>
+            </div>
+          )}
+        </div>
+
+        {/* 난이도가 3개 이상(초월 1~3단계)이면 난이도를 한 줄 전체로 쓰고 공략 방식은 아래로 내린다. */}
+        <div className={`two-column${getRaidDifficulties(selectedRaidLabel).length > 2 ? ' is-stacked' : ''}`}>
+          <div className={`field-group ${showTargetWarning && !profile.difficulty ? 'is-missing' : ''}`}>
+            <label>난이도</label>
+            <div className="chip-grid segmented" role="group" aria-label="난이도">
+              {getRaidDifficulties(selectedRaidLabel).map((difficulty) => (
+                <button
+                  key={difficulty}
+                  type="button"
+                  className={profile.difficulty === difficulty ? 'chip active' : 'chip'}
+                  aria-pressed={profile.difficulty === difficulty}
+                  onClick={() => {
+                    if (!isMobile) {
+                      setTargetEditOpen(true)
+                    }
+
+                    setProfile((prev) => ({ ...prev, difficulty }))
+                  }}
+                >
+                  {difficulty}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className={`field-group ${showTargetWarning && !profile.mode ? 'is-missing' : ''}`}>
+            <label>공략 방식</label>
+            <div className="chip-grid segmented" role="group" aria-label="공략 방식">
+              {modeOptions.map((mode) => (
+                <button
+                  key={mode}
+                  type="button"
+                  className={profile.mode === mode ? 'chip active' : 'chip'}
+                  aria-pressed={profile.mode === mode}
+                  onClick={() => {
+                    if (!isMobile) {
+                      setTargetEditOpen(true)
+                    }
+
+                    setProfile((prev) => ({ ...prev, mode }))
+                  }}
+                >
+                  {mode}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        {(isMobile || isCompactView) && isScheduleTargetSelected && (
+          <button type="button" className="text-link-button character-collapse-button" onClick={() => setTargetEditOpen(false)}>
+            한 줄로 접기
+          </button>
+        )}
+        </>
+        )}
+
+      </div>
+
+      <div className="form-section" id="schedule-day-field">
+        <div className="field-label-row">
+          {renderStepTitle(3, currentSelectedDays.length > 0, '요일 · 시간')}
+          {/* 주말 · 공휴일 낮시간(12~16시)은 켰을 때만 시간표에 줄이 생긴다. */}
+          {(!isMobile || isWeekendOrHolidayDate(weekDates[mobileCalendarDayIndex])) && (
+            <button
+              type="button"
+              className="secondary-button small-toggle"
+              onClick={() => setShowDaytimeSlots((prev) => !prev)}
+              aria-pressed={showDaytimeSlots}
+            >
+              {showDaytimeSlots ? '낮시간 숨기기' : isMobile ? '낮시간 보기' : '주말 · 공휴일 낮시간 보기'}
+            </button>
+          )}
+        </div>
+        <p className={`field-hint ${isScheduleTargetSelected ? 'time-pick-how' : ''}`}>
+          {!isScheduleTargetSelected
+            ? '레이드, 난이도, 공략 방식을 먼저 선택해 주세요.'
+            : isMobile
+              ? '갈 수 있는 시간을 모두 눌러요. (24:00 = 밤 12시)'
+              : '칸을 누르거나 끌어서 골라요. (24:00 = 밤 12시)'}
+        </p>
+        {preOpenRaid && isScheduleTargetSelected && (
+          <p className="field-hint pre-open-hint">
+            {preOpenRaid.openLabel} 오픈 전 미리 신청이에요. 고른 수~일 시간은 {preOpenRaid.openLabel}(수)부터 시작하는 주의 시간으로 저장돼요. 월 · 화는 오픈한 뒤에 고를 수 있어요.
+          </p>
+        )}
+        {isMobile ? renderMobileTimePicker() : (
+        <>
+        <div className="time-pick-wrap">
+          {/* 레이드 조합을 고르기 전에는 시간표 위에 안내를 덮어, 눌러도 왜 안 되는지 바로 알 수 있게 한다. */}
+          {!isScheduleTargetSelected && (
+            <button type="button" className="time-pick-overlay" onClick={warnScheduleTargetMissing}>
+              <span className="time-pick-overlay-card">
+                <strong>레이드 · 난이도 · 공략 방식을 먼저 골라 주세요</strong>
+                <span>누르면 고르는 곳으로 이동해요 ↑</span>
+              </span>
+            </button>
+          )}
+          <div className={`time-pick-grid ${isScheduleTargetSelected ? '' : 'is-disabled'}`} aria-label="요일 · 시간 선택">
+            <span className="time-pick-corner" aria-hidden="true" />
+            {weekdayNames.map((day, dayIndex) => (
+              <button
+                key={day}
+                type="button"
+                className={`time-pick-head${day === '토' ? ' is-sat' : ''}${day === '일' || holidaySet.has(formatIsoDate(weekDates[dayIndex])) ? ' is-sun' : ''}`}
+                onClick={() => toggleTimeLine(formTimeRows.map((time) => [day, time]))}
+                title={`${day}요일 전체 고르기 / 지우기`}
+              >
+                {day}
+              </button>
+            ))}
+            {formTimeRows.map((time) => (
+              <Fragment key={time}>
+                <button
+                  type="button"
+                  className="time-pick-head is-row"
+                  onClick={() => toggleTimeLine(weekdayNames.map((day) => [day, time]))}
+                  title={`매일 ${formatTimeLabel(time)} 고르기 / 지우기`}
+                >
+                  {formatTimeLabel(time)}
+                </button>
+                {weekdayNames.map((day) => {
+                  if (!getSelectableTimesForSelectedDay(day).includes(time)) {
+                    return <span key={`${day}-${time}`} className="time-pick-cell is-unavailable" aria-hidden="true" />
+                  }
+
+                  const isSelected = (currentDayTimeSelection[day] ?? []).includes(time)
+                  // 다른 캐릭터가 같은 레이드로 신청한 시간. 이미 골라 둔 시간이면 뺄 수 있게 눌리도록 둔다.
+                  const takenBy = takenSlots.get(`${day}|${time}`)
+                  // 다른 레이드로 신청한 시간. 막지 않고 점으로 표시만 한다.
+                  const otherRaids = otherRaidSlots.get(`${day}|${time}`)
+                  // 막힌 칸도 눌리게 두어(disabled 대신 aria-disabled), 누르면 이유를 알림으로 띄운다.
+                  const blockReason = getSlotBlockReason(day, time, isSelected)
+
+                  return (
+                    <button
+                      key={`${day}-${time}`}
+                      type="button"
+                      className={`time-pick-cell${isSelected ? ' is-selected' : ''}${takenBy ? ' is-taken' : ''}${otherRaids ? ' has-other-raid' : ''}${isFormSlotClosed(day, time) ? ' is-past' : ''}${blockReason ? ' is-blocked' : ''}`}
+                      aria-pressed={isSelected}
+                      aria-label={`${day}요일 ${formatTimeLabel(time)}`}
+                      aria-disabled={Boolean(blockReason)}
+                      aria-description={otherRaids ? describeOtherRaids(otherRaids) : undefined}
+                      title={blockReason || `${day}요일 ${formatTimeLabel(time)}${otherRaids ? `\n${describeOtherRaids(otherRaids)}` : ''}`}
+                      onPointerDown={(event) => startTimeDrag(event, day, time, isSelected)}
+                      onPointerEnter={(event) => continueTimeDrag(event, day, time)}
+                      onClick={(event) => handleTimeCellClick(event, day, time, isSelected)}
+                    >
+                      {isSelected ? '✓' : ''}
+                    </button>
+                  )
+                })}
+              </Fragment>
+            ))}
+          </div>
+        </div>
+        <div className="field-hint time-pick-legend">
+          <span><i className="time-pick-legend-swatch is-selected" aria-hidden="true" />고른 시간</span>
+          {takenSlots.size > 0 && (
+            <span><i className="time-pick-legend-swatch is-taken" aria-hidden="true" />다른 캐릭터로 신청함</span>
+          )}
+          {otherRaidSlots.size > 0 && (
+            <span><i className="other-raid-dot" aria-hidden="true" />다른 레이드도 신청함 (함께 신청 가능)</span>
+          )}
+          <span><i className="time-pick-legend-swatch is-past" aria-hidden="true" />{preOpenRaid ? '오픈 후에 고를 시간' : '지난 시간'}</span>
+          <span><i className="time-pick-legend-swatch is-unavailable" aria-hidden="true" />없는 시간</span>
+        </div>
+        </>
+        )}
+      </div>
+
+      {/* 저장하지 않은 변경이 있으면 저장 영역을 화면 아래에 붙여, 스크롤해도 저장 버튼을 놓치지 않게 한다. */}
+      <div className={`save-bar${hasUnsavedChanges ? ' is-pending' : ''}`}>
+        {/* 저장 버튼은 지금 폼의 레이드 조합만 저장하므로, 저장 안 된 다른 조합이 있으면 함께 알려 준다. */}
+        {hasUnsavedChanges && (
+          <div className="unsaved-notice" role="status">
+            <div className="unsaved-notice-text">
+              <strong>저장하지 않은 변경이 있어요</strong>
+              {/* 지금 고치는 조합 하나뿐이면 이름을 줄여 저장 바가 시간표를 덜 가리게 한다. */}
+              {(unsavedScheduleKeys.length > 1 || unsavedScheduleKeys[0] !== currentScheduleKey) && (
+                <span>{unsavedScheduleKeys.map(formatScheduleKey).join(' / ')}</span>
+              )}
+            </div>
+            <div className="unsaved-notice-actions">
+              <button
+                type="button"
+                className="secondary-button small-toggle"
+                onClick={discardUnsavedChanges}
+                disabled={isSaving}
+              >
+                변경 취소
+              </button>
+              {/* 저장 버튼은 지금 폼의 조합만 저장하므로, 다른 조합도 고쳐 뒀으면 한꺼번에 저장할 수 있게 한다. */}
+              {unsavedScheduleKeys.some((key) => key !== currentScheduleKey) && (
+                <button
+                  type="button"
+                  className="secondary-button small-toggle"
+                  onClick={handleSaveAllClick}
+                  disabled={isSaving}
+                >
+                  모두 저장
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        <div className="member-actions">
+          <button type="button" className="primary-button" onClick={handleSaveClick} disabled={isSaving || isCurrentScheduleSaved}>
+            {isSaving
+              ? '저장 중…'
+              : isClearingSavedSchedule
+                ? '이 신청 삭제'
+                : isCurrentScheduleSaved
+                  ? '✓ 저장됨'
+                  : isMobile
+                    ? getDayTimePairs(currentDayTimeSelection).length > 0
+                      ? `시간 ${getDayTimePairs(currentDayTimeSelection).length}개 저장하기`
+                      : '시간을 고르면 저장할 수 있어요'
+                    : '캘린더에 저장'}
+          </button>
+        </div>
+      </div>
+
+      {savedScheduleNode}
+    </section>
+  )
+
+  // 왼쪽 내 칸의 '지금 할 일' 개수
+  // 내 다음 레이드가 급한지: 준비 확인이 시작됐거나 시작 1시간 전부터 (준비 확인 · 준비 완료 · 클리어 버튼이 나오는 때)
+  const isNextRaidUrgent = Boolean(nextRaidSlot && (nextRaidSlot.isRallyCalled || nextRaidSlot.canCallRally))
+  const myTodoCount = overlapNotices.length + myPartyChanges.length + myPendingConfirms.length + (restorableSchedules.length > 0 ? 1 : 0)
+    + ((isCompactView || isMobile) && isNextRaidUrgent ? 1 : 0)
+
+  // 오른쪽 칸에 펼칠 시간 줄의 정보. 그 시간대에 신청한 사람이 없으면 null.
+  const getDayRaidRowContext = (slot) => {
+    const dayIndex = weekdayNames.indexOf(slot.day)
+    const group = dayRaidSummary[dayIndex]?.raidGroups.find((item) => (
+      item.raidName === slot.raidName && item.difficulty === slot.difficulty && item.mode === slot.mode
+    ))
+
+    if (!group || !group.times.includes(slot.time)) {
+      return null
+    }
+
+    return {
+      day: slot.day,
+      dayIndex,
+      groupKey: `${slot.day}-${group.label}`,
+      raidName: group.raidName,
+      difficulty: group.difficulty,
+      mode: group.mode,
+      timeMembers: group.timeMembers,
+      members: group.members,
+      time: slot.time,
+    }
+  }
+
+  // 시간대의 진행 단계: 확정(0) → 준비 확인(1) → 출발(2) → 클리어(3). 다 끝났으면 4. 내 공대(없으면 1공대)의 기록으로 본다.
+  const SLOT_STAGE_NAMES = ['확정', '준비 확인', '출발', '클리어']
+  const getSlotStageIndex = (slot) => {
+    const run = { ...slot, weekStart: weekStartKey }
+    const arrangement = getSlotArrangement(run)
+    const myNickname = myCharacters.find((name) => arrangement.partyOf.get(name))
+    const record = raidRunByKey.get(getRaidRunKey({ ...run, party: (myNickname && arrangement.partyOf.get(myNickname)) || 1 }))
+
+    if (record?.cleared === 'O' || (record?.clearLog?.length ?? 0) > 0) {
+      return 4
+    }
+
+    if (record?.gatheredAt) {
+      return 3
+    }
+
+    if (record?.rallyCalledAt) {
+      return 1
+    }
+
+    return ['before', 'open'].includes(getSlotConfirmPhase(slot)) ? 0 : 1
+  }
+
+  // 오른쪽 칸의 시간대 상세: 머리(요일 · 시간 · 레이드) + 진행 단계 + 펼친 시간 줄(인원 · 확정 · 준비 · 클리어 버튼)
+  const renderSideSlot = () => {
+    if (!activeSideSlot) {
+      return (
+        <div className="panel side-slot side-empty">
+          <p>아직 볼 시간대가 없어요.</p>
+          <p className="field-hint">왼쪽 '내 레이드 신청'에서 갈 수 있는 시간을 넣거나 가운데의 시간을 누르면, 여기에 그 시간의 인원과 버튼이 나와요.</p>
+        </div>
+      )
+    }
+
+    const context = getDayRaidRowContext(activeSideSlot)
+    const dayIndex = weekdayNames.indexOf(activeSideSlot.day)
+    const stageIndex = getSlotStageIndex(activeSideSlot)
+
+    return (
+      <div className="panel side-slot">
+        <div className="side-slot-head">
+          <strong>{activeSideSlot.day}요일 {weekDates[dayIndex].getMonth() + 1}/{weekDates[dayIndex].getDate()} · {formatTimeLabel(activeSideSlot.time)}</strong>
+          <span>
+            {activeSideSlot.raidName} {activeSideSlot.difficulty} · {activeSideSlot.mode}
+            {' · '}{formatTimeUntil(getSlotStartDate(weekDates, activeSideSlot.day, activeSideSlot.time).getTime() - currentTime.getTime())}
+          </span>
+        </div>
+        <ol className="slot-stages" aria-label="진행 단계">
+          {SLOT_STAGE_NAMES.map((name, index) => (
+            <li
+              key={name}
+              className={index < stageIndex ? 'is-done' : index === stageIndex ? 'is-current' : undefined}
+              aria-current={index === stageIndex ? 'step' : undefined}
+            >
+              {name}
+            </li>
+          ))}
+        </ol>
+        {context
+          ? renderDayRaidRow(context, { forceOpen: true, idPrefix: 'side-' })
+          : getSlotBrief(activeSideSlot).people.length === 0 && <p className="field-hint">이 시간대에는 지금 신청한 사람이 없어요.</p>}
+        {renderSideParty(activeSideSlot)}
+      </div>
+    )
+  }
+
+  // 오른쪽 칸의 공대 · A/B 배치와 '이 시간 신청 빼기'. 리딩 가능으로 신청한 사람은 여기서 바로 배치를 바꾼다.
+  const renderSideParty = (slot) => {
+    const run = { ...slot, weekStart: weekStartKey }
+    const people = memberByRaidDateTime.get(`${slot.day}-${slot.time}`)?.[`${slot.raidName} ${slot.difficulty} ${slot.mode}`] ?? []
+
+    if (people.length === 0) {
+      return null
+    }
+
+    const arrangement = getSlotArrangement(run)
+    const arranger = getSlotArranger(people)
+    const isArranging = Boolean(arranger) && arrangingSlot?.key === getSlotLayoutKey(run)
+    // 이 시간에 신청한 내 캐릭터의 신청 (본캐 · 부캐 중 하나)
+    const myEntry = raidSchedules.find((entry) => (
+      entry.attendance === '참' && myCharacters.includes(entry.nickname)
+      && entry.raidName === slot.raidName && entry.difficulty === slot.difficulty && entry.mode === slot.mode
+      && (entry.dayTimeSelection?.[slot.day] ?? []).includes(slot.time)
+    ))
+    const hasStarted = getSlotStartDate(weekDates, slot.day, slot.time).getTime() <= currentTime.getTime()
+
+    return (
+      <div className="side-party">
+        {isArranging && renderArrangeHint()}
+        {renderPartyBoard({ slot: run, arrangement, arrangerNickname: arranger, isArranging, keyPrefix: 'side-board' })}
+        {isArranging && renderArrangeActions({ slot: run, arrangement, arrangerNickname: arranger })}
+        {myEntry && !hasStarted && !isArranging && (
+          <button
+            type="button"
+            className="secondary-button small-toggle side-leave-button"
+            disabled={isSaving}
+            title="이 시간만 내 신청에서 빼요. 누른 뒤 뜨는 알림에서 되돌릴 수 있어요."
+            onClick={() => deleteWithUndo({ entry: myEntry, day: slot.day, time: slot.time }, myEntry.nickname)}
+          >
+            이 시간 신청 빼기
+          </button>
+        )}
+      </div>
+    )
+  }
+
+  // ---------- PC 간단히 보기의 가운데 (개편 설계서 P-01) ----------
+  // 시간대 하나의 요약: 인원 · 내 시간 · 리딩 · 진행 상태. 가운데의 작은 칸과 왼쪽 내 일정에 쓴다.
+  const getSlotBrief = (slot) => {
+    const run = { ...slot, weekStart: weekStartKey }
+    const people = memberByRaidDateTime.get(`${slot.day}-${slot.time}`)?.[`${slot.raidName} ${slot.difficulty} ${slot.mode}`] ?? []
+    const arrangement = getSlotArrangement(run)
+    const records = arrangement.groups.map(({ party }) => raidRunByKey.get(getRaidRunKey({ ...run, party })))
+
+    return {
+      people,
+      headcountText: formatArrangementHeadcount(arrangement, getRaidFullSize(slot.raidName)),
+      isMine: people.some((person) => myCharacters.includes(person.nickname)),
+      hasLeader: people.some((person) => person.leadReady === 'O'),
+      progress: records.some((record) => record?.cleared === 'O' || (record?.clearLog?.length ?? 0) > 0) ? '클리어'
+        : records.some((record) => record?.gatheredAt) ? '출발'
+          : records.some((record) => record?.rallyCalledAt) ? '준비 중' : '',
+    }
+  }
+
+  const isSideSlotShown = (slot) => !isMobile && sidePanel.open && isSameSlot(activeSideSlot, slot)
+
+  // 요일별 현황(간단히): 요일마다 시간대를 작은 칸으로 보여 준다. 누르면 오른쪽 칸에 자세히 나온다.
+  const renderWeekCompact = () => (
+    <div className="week-compact" data-pc="day">
+      <div className="week-compact-head">
+        <h3>요일별 레이드 신청 현황</h3>
+        <button
+          type="button"
+          className={`day-raid-past-toggle ${showOnlyMine ? 'active' : ''}`}
+          aria-pressed={showOnlyMine}
+          onClick={toggleShowOnlyMine}
+        >
+          {showOnlyMine ? '✓ 내 레이드만' : '내 레이드만'}
+        </button>
+      </div>
+      <div className="week-compact-grid">
+        {visibleDayRaidSummary.map(({ day, raidGroups }, dayIndex) => {
+          const isToday = weekDates[dayIndex].getTime() === todayStartTime
+          const isPast = weekDates[dayIndex].getTime() < activeDayStartTime
+          // 시간순으로, 같은 시간이면 레이드 이름순으로
+          const slots = raidGroups
+            .flatMap((group) => group.times.map((time) => ({ day, time, raidName: group.raidName, difficulty: group.difficulty, mode: group.mode })))
+            .sort((a, b) => timeSlots.indexOf(a.time) - timeSlots.indexOf(b.time) || a.raidName.localeCompare(b.raidName))
+
+          return (
+            <div key={day} className={`week-compact-day ${isToday ? 'is-today' : ''} ${isPast ? 'is-past' : ''}`}>
+              <div className="week-compact-day-head">
+                <span>{day}{isToday && <em>오늘</em>}</span>
+                <span>{weekDates[dayIndex].getMonth() + 1}/{weekDates[dayIndex].getDate()}</span>
+              </div>
+              {slots.length > 0 ? slots.map((slot) => {
+                const brief = getSlotBrief(slot)
+                const isShown = isSideSlotShown(slot)
+
+                return (
+                  <button
+                    key={`${slot.raidName}-${slot.difficulty}-${slot.mode}-${slot.time}`}
+                    type="button"
+                    id={`week-slot-${day}-${slot.raidName} / ${slot.difficulty} / ${slot.mode}-${slot.time}`}
+                    className={`week-compact-slot ${isShown ? 'is-selected' : ''} ${brief.isMine ? 'is-mine' : ''}`}
+                    aria-pressed={isShown}
+                    title="누르면 오른쪽 칸에서 인원과 버튼을 볼 수 있어요."
+                    onClick={() => selectSideSlot(slot)}
+                  >
+                    <strong>{formatTimeLabel(slot.time)}</strong>
+                    <span className="week-compact-count">{brief.headcountText}</span>
+                    <span className="week-compact-raid">{slot.raidName} {slot.difficulty}</span>
+                    <span className="week-compact-mode">{slot.mode}</span>
+                    {brief.progress && <span className="week-compact-progress">{brief.progress}</span>}
+                    {!brief.hasLeader && <span className="week-compact-warn">리더 없음</span>}
+                    {brief.isMine && <span className="week-compact-mine">내 시간</span>}
+                  </button>
+                )
+              }) : (
+                <span className="week-compact-empty">{getEmptyText(showOnlyMine ? '내 신청 없음' : '신청 인원 없음')}</span>
+              )}
+            </div>
+          )
+        })}
+      </div>
+    </div>
+  )
+
+  // 주간 레이드 파티(간단히): 레이드를 고르면 요일 × 시간 표에 인원 수만 보여 준다. 칸을 누르면 오른쪽 칸에 공대 · A/B가 나온다.
+  const renderPartyCompact = () => {
+    const raidKey = `${activeTabMeta.raid} ${activeTabMeta.difficulty} ${activeModeTab}`
+    const getCellPeople = (day, time) => memberByRaidDateTime.get(`${day}-${time}`)?.[raidKey] ?? []
+    // 신청이 하나라도 있는 시간만 줄로 만든다.
+    const times = timeSlots.filter((time) => weekdayNames.some((day) => getCellPeople(day, time).length > 0))
+
+    return (
+      <div className="party-compact" data-pc="day">
+        <div className="party-compact-head">
+          <h3>주간 레이드 파티</h3>
+          <div className="party-compact-tabs" role="tablist" aria-label="레이드 고르기">
+            {visibleRaidTabs.map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={activeRaidTab === tab.label}
+                className={`party-compact-tab ${activeRaidTab === tab.label ? 'active' : ''}`}
+                onClick={() => setActiveRaidTab(tab.label)}
+              >
+                {tab.label}
+                <TabCount count={countTabMembers(tab.raid, tab.difficulty, modeOptions)} />
+              </button>
+            ))}
+          </div>
+          <div className="party-compact-tabs" role="tablist" aria-label="공략 방식 고르기">
+            {modeOptions.map((mode) => (
+              <button
+                key={mode}
+                type="button"
+                role="tab"
+                aria-selected={activeModeTab === mode}
+                className={`party-compact-tab ${activeModeTab === mode ? 'active' : ''}`}
+                onClick={() => setActiveModeTab(mode)}
+              >
+                {mode}
+                <TabCount count={countTabMembers(activeTabMeta.raid, activeTabMeta.difficulty, [mode])} />
+              </button>
+            ))}
+          </div>
+        </div>
+        {times.length > 0 ? (
+          <div className="party-compact-table" role="table" aria-label={`${activeTabMeta.label} ${activeModeTab} 요일별 인원`}>
+            <div className="party-compact-row is-head" role="row">
+              <span role="columnheader">시간</span>
+              {weekdayNames.map((day, dayIndex) => (
+                <span key={day} role="columnheader">{day} {partyDates[dayIndex].getDate()}</span>
+              ))}
+            </div>
+            {times.map((time) => (
+              <div key={time} className="party-compact-row" role="row">
+                <span role="rowheader">{formatTimeLabel(time)}</span>
+                {weekdayNames.map((day) => {
+                  const people = getCellPeople(day, time)
+                  const slot = { day, time, raidName: activeTabMeta.raid, difficulty: activeTabMeta.difficulty, mode: activeModeTab }
+
+                  return people.length > 0 ? (
+                    <button
+                      key={day}
+                      type="button"
+                      role="cell"
+                      id={`party-cell-${day}-${time}`}
+                      className={`party-compact-cell ${isSideSlotShown(slot) ? 'is-selected' : ''} ${people.some((person) => myCharacters.includes(person.nickname)) ? 'is-mine' : ''}`}
+                      aria-pressed={isSideSlotShown(slot)}
+                      title="누르면 오른쪽 칸에서 공대와 A · B 파티를 볼 수 있어요."
+                      onClick={() => selectSideSlot(slot)}
+                    >
+                      {formatArrangementHeadcount(getSlotArrangement({ ...slot, weekStart: weekStartKey }), getRaidFullSize(slot.raidName))}
+                    </button>
+                  ) : (
+                    <span key={day} role="cell" className="party-compact-cell is-empty">-</span>
+                  )
+                })}
+              </div>
+            ))}
+          </div>
+        ) : (
+          <p className="week-compact-empty">{getEmptyText(`${activeTabMeta.label} ${activeModeTab}에 신청한 사람이 아직 없어요.`)}</p>
+        )}
+      </div>
+    )
+  }
+
+  // 왼쪽 내 칸의 '내 이번 주 일정': 아직 지나지 않은 내 신청을 가까운 순서로. 누르면 오른쪽 칸에 그 시간대가 열린다.
+  const getMySlotStatus = (slot) => {
+    if (slot.isWaitlisted) {
+      return { text: slot.partyLabel, tone: '' }
+    }
+
+    if (slot.isGathered) {
+      return { text: '출발함', tone: 'ok' }
+    }
+
+    if (slot.isRallyCalled) {
+      return { text: `준비 ${slot.checkedCount}/${slot.voterNicknames.length}`, tone: 'warn' }
+    }
+
+    if (getMemberSlotStatus(slot, slot.nickname) === 'confirmed') {
+      return { text: '확정함', tone: 'ok' }
+    }
+
+    const phase = getSlotConfirmPhase(slot)
+
+    if (phase === 'before') {
+      return { text: `${formatConfirmDeadline(getConfirmWindow(weekDates, slot.day, slot.time).opensAt)}부터 확정`, tone: '' }
+    }
+
+    return { text: phase === 'open' || phase === 'closed' ? '미확정' : '', tone: '' }
+  }
+
+  // 지금 할 일: 가장 급한 것부터 (준비 확인 · 클리어 → 겹친 신청 → 일정 변경 · 참여 확정 → 지난 신청).
+  // PC는 오른쪽 칸 맨 위에 두고, 오른쪽 칸을 접으면 왼쪽 칸 맨 위로 옮긴다.
+  const myTodoNode = (
+    <section className="panel my-todo">
+      <div className="my-head">
+        <h2>지금 할 일</h2>
+        {myTodoCount > 0 && <span className="my-count">{myTodoCount}</span>}
+      </div>
+      {(isCompactView || isMobile) && isNextRaidUrgent && nextRaidCardNode}
+      {overlapNoticesNode}
+      {myNoticesNode}
+      {restoreCalloutNode}
+      {myTodoCount === 0 && <p className="my-empty">{getEmptyText('지금 할 일이 없어요.')}</p>}
+    </section>
+  )
+
+  const myWeekNode = (
+    <div className="my-week">
+      <div className="my-head">
+        <h2>내 이번 주 일정</h2>
+      </div>
+      {myUpcomingSlotDetails.length > 0 ? (
+        <ul className="my-week-list">
+          {myUpcomingSlotDetails.map((slot, index) => {
+            const status = getMySlotStatus(slot)
+            const stageIndex = getSlotStageIndex(slot)
+
+            return (
+              <li key={`${slot.runKey}-${slot.nickname}`}>
+                <button
+                  type="button"
+                  className={`my-week-item ${isSideSlotShown(slot) ? 'is-selected' : ''}`}
+                  aria-pressed={isSideSlotShown(slot)}
+                  onClick={() => (isMobile ? openSlotInDaySummary(slot) : selectSideSlot(slot))}
+                >
+                  <span className="my-week-title">
+                    <strong>{slot.day} {formatTimeLabel(slot.time)}</strong> {slot.raidName} {slot.difficulty}
+                  </span>
+                  <span className="my-week-sub">
+                    {slot.headcountText}{slot.partyLabel && !slot.isWaitlisted ? ` · ${slot.partyLabel}` : ''}
+                    {slot.nickname !== loggedInNickname && ` · ${slot.nickname}`}
+                  </span>
+                  {status.text && <span className={`my-week-status ${status.tone ? `is-${status.tone}` : ''}`}>{status.text}</span>}
+                  {/* 가장 가까운 레이드에만 진행 단계를 붙인다. */}
+                  {index === 0 && (
+                    <span className="slot-stages is-inline" aria-label="진행 단계">
+                      {SLOT_STAGE_NAMES.map((name, stage) => (
+                        <span key={name} className={stage < stageIndex ? 'is-done' : stage === stageIndex ? 'is-current' : undefined}>{name}</span>
+                      ))}
+                    </span>
+                  )}
+                </button>
+              </li>
+            )
+          })}
+        </ul>
+      ) : (
+        <p className="my-empty">{getEmptyText(isMobile ? '이번 주 남은 신청이 없어요. 신청 탭에서 시간을 골라 주세요.' : '이번 주 남은 신청이 없어요. 왼쪽 내 레이드 신청에서 시간을 골라 주세요.')}</p>
+      )}
+    </div>
+  )
+
   return (
-    <div className="app-shell" data-mobile-section={mobileSection} data-pc-tab={pcTab}>
+    <div className="app-shell" data-mobile-section={mobileSection} data-pc-tab={pcTab} data-pc-view={isMobile ? undefined : isCompactView ? 'compact' : 'full'}>
       <header className="topbar">
         <div className="topbar-title">
           <p className="eyebrow">그루 레기온의 설원</p>
           <h1>스케줄</h1>
           <span className="mobile-section-name">{mobileSectionLabel}</span>
+          {/* PC: 앱 이름 바로 옆에서 사용 가이드를 연다. (휴대폰은 메뉴 ☰ 안에 있다) */}
+          {!isMobile && (
+            <button type="button" className="secondary-button small-logout usage-guide-open topbar-guide-button" onClick={() => setUsageGuideOpen(true)}>
+              사용 가이드
+            </button>
+          )}
         </div>
         <button
           type="button"
@@ -4891,6 +6557,12 @@ function App() {
           {!isSharedMode && (
             <div className="shared-mode-warning">
               공유 저장소가 비활성화됨 · 다른 IP에서 보이지 않음
+            </div>
+          )}
+          {isCompactView && (
+            <div className="live-clock topbar-reset">
+              <span>리셋</span>
+              <strong><ResetCountdown isShort /></strong>
             </div>
           )}
           <div className="live-clock">
@@ -4953,10 +6625,10 @@ function App() {
                 className="secondary-button"
                 onClick={() => {
                   setMobileMenuOpen(false)
-                  setGuideOpen(true)
+                  setUsageGuideOpen(true)
                 }}
               >
-                사용법
+                사용 가이드
               </button>
               <button type="button" className="secondary-button" onClick={openPasswordChangeFromMenu}>
                 비밀번호 변경
@@ -5309,41 +6981,6 @@ function App() {
         </div>
       )}
 
-      {lateChangeConfirm && (
-        <div className="save-confirm-backdrop" onClick={() => setLateChangeConfirm(null)}>
-          <div
-            className="save-confirm-modal late-change-modal"
-            role="alertdialog"
-            aria-label="확정 후 일정 변경 확인"
-            onClick={(event) => event.stopPropagation()}
-          >
-            <h3>확정을 바꾸면 위반으로 남아요</h3>
-            <p>
-              <span className="save-confirm-nickname">
-                {lateChangeConfirm.slot.day}요일 {formatTimeLabel(lateChangeConfirm.slot.time)} {lateChangeConfirm.slot.raidName} {lateChangeConfirm.slot.difficulty} · {lateChangeConfirm.slot.mode}
-              </span>
-              {' '}참여를 확정했고 확정이 마감됐어요. 지금 일정 변경하면 이번 주 '일정 위반'으로 기록되고 이름 옆에 표시돼요. 그래도 바꿀까요?
-            </p>
-            <div className="save-confirm-actions">
-              <button type="button" className="secondary-button" autoFocus onClick={() => setLateChangeConfirm(null)}>
-                취소
-              </button>
-              <button
-                type="button"
-                className="primary-button"
-                onClick={() => {
-                  const { slot } = lateChangeConfirm
-                  setLateChangeConfirm(null)
-                  applySlotStatus(slot, 'change')
-                }}
-              >
-                일정 변경
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
       {preOpenConfirm && (
         <div className="save-confirm-backdrop" onClick={() => setPreOpenConfirm(null)}>
           <div
@@ -5454,11 +7091,15 @@ function App() {
         </section>
       )}
 
+      {usageGuideOpen && <UsageGuide onClose={() => setUsageGuideOpen(false)} />}
+
       {guideOpen && (
         <div className="save-confirm-backdrop" onClick={closeGuide}>
           <div className="save-confirm-modal mobile-guide" role="dialog" aria-label="사용법" onClick={(event) => event.stopPropagation()}>
             <h3>이렇게 쓰면 돼요</h3>
             <dl className="mobile-guide-list">
+              <dt>홈</dt>
+              <dd>지금 할 일(참여 확정 · 준비 완료 · 클리어)과 내 이번 주 일정을 한눈에 봐요.</dd>
               <dt>신청</dt>
               <dd>레이드를 고르고 갈 수 있는 시간을 눌러 저장해요.</dd>
               <dt>이번 주</dt>
@@ -5468,7 +7109,17 @@ function App() {
               <dt>인원</dt>
               <dd>이번 주 클리어한 사람과 레이드별로 누가 신청했는지 봐요.</dd>
             </dl>
-            <p className="field-hint">메뉴(☰)의 '사용법'에서 다시 볼 수 있어요.</p>
+            <p className="field-hint">메뉴(☰)의 '사용 가이드'에서 그림과 함께 자세히 볼 수 있어요.</p>
+            <button
+              type="button"
+              className="secondary-button mobile-guide-more"
+              onClick={() => {
+                closeGuide()
+                setUsageGuideOpen(true)
+              }}
+            >
+              자세한 사용 가이드 보기
+            </button>
             <button type="button" className="primary-button" onClick={closeGuide}>
               시작하기
             </button>
@@ -5476,21 +7127,8 @@ function App() {
         </div>
       )}
 
-      {overlapNotices.map(({ key, departed, slot }) => (
-        <section key={key} className="overlap-notice" role="status" aria-label="같은 시간 다른 신청">
-          <p>
-            <strong>{departed.raidName} {departed.difficulty}</strong>에 출발했어요. 같은 시간({slot.day} {formatTimeLabel(slot.time)})의{' '}
-            <strong>{slot.raidName} {slot.difficulty} {slot.mode}</strong>
-            {slot.nickname !== loggedInNickname && ` (${slot.nickname})`} 신청을 뺄까요? 빼면 대기자가 들어올 수 있어요.
-          </p>
-          <div className="overlap-notice-actions">
-            <button type="button" className="secondary-button small-toggle" onClick={() => dismissOverlap(key)}>그대로 두기</button>
-            <button type="button" className="primary-button small-toggle" disabled={isSaving} onClick={() => removeOverlapSlot(slot)}>신청 빼기</button>
-          </div>
-        </section>
-      ))}
-
-      {isSummaryCompact && (
+      {/* 모바일은 홈에 지금 할 일 · 내 이번 주 일정이 있어서, 다른 탭 위에는 급할 때(준비 확인 · 진행 중)만 내 다음 레이드 카드를 띄운다. */}
+      {!isMobile && !isCompactView && isSummaryCompact && (
         <section className="summary-strip" data-section="form">
           <span className="summary-strip-item"><em>리셋</em> <ResetCountdown isShort /></span>
           {nextRaidSlot ? (
@@ -5511,745 +7149,41 @@ function App() {
         </section>
       )}
 
-      {!isSummaryCompact && (
+      {((!isMobile && !isCompactView && !isSummaryCompact) || (isMobile && isNextRaidUrgent && mobileSection !== 'home')) && (
       <section className="summary-grid">
         <article className="summary-card accent" data-section="form">
           <span className="label">다음 리셋</span>
           <ResetCountdown />
         </article>
 
-        <article className={`summary-card next-raid-card ${nextRaidNeedsMe ? 'needs-action' : ''} ${!nextRaidSlot && dataLoadState === 'ready' ? 'is-empty' : ''}`}>
-          <span className="label">{nextRaidNeedsMe ? '준비 확인 요청이 왔어요' : '내 다음 레이드'}</span>
-          {nextRaidSlot ? (
-            <>
-              <strong>
-                {nextRaidSlot.day}요일 {formatTimeLabel(nextRaidSlot.time)} · {nextRaidSlot.raidName} {nextRaidSlot.difficulty} {nextRaidSlot.mode}
-              </strong>
-              <small>
-                {formatTimeUntil(nextRaidSlot.startTime - currentTime.getTime())}
-                {` · ${nextRaidSlot.headcountText} · 리딩 ${nextRaidSlot.leaderCount}명`}
-                {nextRaidSlot.partyLabel && ` · ${nextRaidSlot.partyLabel}`}
-                {nextRaidSlot.nickname !== loggedInNickname && ` · ${nextRaidSlot.nickname}`}
-              </small>
-              <div className="next-raid-actions">
-                {!nextRaidSlot.isRallyCalled ? (
-                  nextRaidSlot.canCallRally ? (
-                    <button
-                      type="button"
-                      className="day-raid-rally-button"
-                      disabled={savingRunKey === nextRaidSlot.runKey}
-                      onClick={() => handleRallyClick(nextRaidSlot.run, 'call', nextRaidSlot.voterNicknames)}
-                    >
-                      📣 준비 확인 시작
-                    </button>
-                  ) : (
-                    <span className="next-raid-hint">시작 1시간 전부터 준비 확인을 할 수 있어요</span>
-                  )
-                ) : nextRaidSlot.isGathered ? (
-                  <>
-                    <span className="next-raid-status is-yes">
-                      {getDepartLabel(nextRaidSlot.checkedCount, nextRaidSlot.departedCount, nextRaidSlot.voterNicknames.length)}
-                    </span>
-                    {/* 에라쿠스는 여러 번 눌러야 해서 맨 위 카드에서 바로 누를 수 있게 한다. */}
-                    {getRaidWeeklyLimit(nextRaidSlot.raidName) > 0 && (
-                      <>
-                        {renderClearCounter({
-                          run: nextRaidSlot.run,
-                          record: nextRaidSlot.runRecord,
-                          canEdit: savingRunKey !== nextRaidSlot.runKey,
-                          labelPrefix: '내 다음 레이드 ',
-                          isLarge: true,
-                        })}
-                        <span className="next-raid-left">
-                          내 남은 횟수 {renderEntriesLeft(nextRaidSlot.raidName, nextRaidSlot.nickname)}
-                        </span>
-                      </>
-                    )}
-                  </>
-                ) : (
-                  <>
-                    <span className="next-raid-status is-pending">
-                      준비 {nextRaidSlot.checkedCount}/{nextRaidSlot.voterNicknames.length}
-                    </span>
-                    {!nextRaidSlot.isWaitlisted && (
-                      <button
-                        type="button"
-                        className={`day-raid-rally-button ${nextRaidSlot.isMeChecked ? 'active' : 'is-primary'}`}
-                        aria-pressed={nextRaidSlot.isMeChecked}
-                        disabled={savingRunKey === nextRaidSlot.runKey}
-                        onClick={() => handleRallyClick(nextRaidSlot.run, nextRaidSlot.isMeChecked ? 'uncheck' : 'check', nextRaidSlot.voterNicknames)}
-                      >
-                        {nextRaidSlot.isMeChecked ? '준비 취소' : '✓ 준비 완료'}
-                      </button>
-                    )}
-                  </>
-                )}
-                <button type="button" className="next-raid-link" onClick={() => openSlotInDaySummary(nextRaidSlot)}>
-                  현황 보기
-                </button>
-              </div>
-              {laterRaidSlots.length > 0 && (
-                <small className="next-raid-later">
-                  이후: {laterRaidSlots.slice(0, 2).map((slot) => `${slot.day} ${formatTimeLabel(slot.time)} ${slot.raidName} ${slot.difficulty}`).join(' / ')}
-                  {laterRaidSlots.length > 2 && ` 외 ${laterRaidSlots.length - 2}건`}
-                </small>
-              )}
-            </>
-          ) : (
-            <>
-              <strong>{getEmptyText('이번 주 남은 신청 없음')}</strong>
-              {dataLoadState === 'ready' && (
-                <small>
-                  {restorableSchedules.length > 0
-                    ? '내 시간 등록에서 지난 신청을 불러와 다시 등록할 수 있어요.'
-                    : '내 시간 등록에서 가능한 시간을 골라 주세요.'}
-                </small>
-              )}
-            </>
-          )}
-        </article>
+        {nextRaidCardNode}
       </section>
       )}
 
-      <main className="content-grid">
-        <section className="panel form-panel" data-section="form">
-          <div className="panel-header">
-            <h2>내 레이드 신청</h2>
-            <button
-              type="button"
-              className="help-toggle"
-              onClick={() => (isMobile ? setGuideOpen(true) : setHelpOpen((prev) => !prev))}
-              aria-label="사용 방법 보기"
-              aria-expanded={helpOpen}
-            >
-              ?
-            </button>
-          </div>
+      <main className={`content-grid ${isMobile ? '' : `is-three ${isCompactView ? 'is-compact' : ''} ${sidePanel.open ? '' : 'is-side-closed'}`}`}>
+        {/* 모바일 홈: 지금 할 일(참여 확정 · 준비 완료 · 클리어 · 일정 변경 알림 · 겹친 신청 · 지난 신청) + 내 이번 주 일정 */}
+        {/* 홈일 때만 그린다. (숨긴 채 두면 같은 버튼이 다른 탭과 두 벌 생긴다) */}
+        {isMobile && mobileSection === 'home' && (
+          <section className="mobile-home" data-section="home">
+            <p className="mobile-home-reset">리셋까지 <strong><ResetCountdown isShort /></strong></p>
+            {myTodoNode}
+            <section className="panel my-schedule">
+              {myWeekNode}
+            </section>
+          </section>
+        )}
 
-          {helpOpen && (
-            <div className="help-panel">
-              <p>1. '내 캐릭터'에서 직업 · 전투력 · 리딩 여부를 정해요. 캐릭터마다 한 번 정해 두면 계속 쓰여요.</p>
-              <p>2. 신청할 레이드 · 난이도 · 공략 방식을 골라요. 요일 · 시간은 레이드 조합마다 따로 저장되고, 같은 시간에 다른 레이드도 함께 신청할 수 있어요.</p>
-              <p>3. 시간표에서 가능한 칸을 누르거나 끌어서 골라요. 요일 · 시간 머리를 누르면 그 줄 전체가 골라져요. 24:00은 그 요일 밤 12시예요.</p>
-              <p>4. 저장하면 주간 캘린더와 요일별 현황에 바로 반영돼요. 직업 · 전투력 · 리딩을 바꿨으면 저장할 때 이 캐릭터의 다른 신청에도 함께 반영돼요.</p>
-              <p>5. 못 가는 시간은 시간표에서 빼고 저장해요. 시간을 모두 빼면 저장 버튼이 '신청 삭제'로 바뀌어요.</p>
-              <p>6. 현황을 보다가 '나도 참여'를 누르면 그 시간대에 바로 신청돼요. 시간대마다 먼저 신청한 10명(초월 레이드는 5명)이 1공대(초월은 1파티), 그다음 10명(5명)이 2공대(2파티)이고, 그보다 늦으면 대기예요. 준비 확인과 클리어는 공대(파티)마다 따로 해요. 시간을 다시 저장해도 순서는 그대로예요.</p>
-              <p>7. 에라쿠스 유적은 출발한 뒤 클리어할 때마다 '+1 클리어'를 눌러요. 준비 완료를 누른 사람이 1회씩 차감되고, 누군가 5회를 다 쓰는 클리어만 디스코드로 알려요. 5회를 다 쓴(0/5) 사람은 클리어한 시간대와 아직 시작하지 않은 에라쿠스 신청이 일정표에서 자동으로 빠져요. 클리어한 사람은 '이번 주 클리어'에서 볼 수 있어요.</p>
-              <p>8. 비탄의 설원 · 무스펠은 클리어(O)를 누르면, 클리어한 사람(준비 완료를 누른 사람)의 이번 주 같은 난이도 신청 중 아직 시작하지 않은 시간이 일정표에서 자동으로 빠지고 그 자리는 대기자가 채워요. 클리어한 시간대는 그대로 남아요.</p>
-              <p>9. 레이드 이틀 전 13시부터 전날 00시까지 '참여 확정'을 눌러요. (예: 토요일 레이드는 목 13:00 ~ 금 00:00, 수 · 목요일 레이드는 수 00:00 ~ 시작 2시간 전) 확정한 사람은 이름에 ✓, 안 한 사람은 '미확정'으로 보여요. 다른 시간에 가게 됐으면 '일정 변경'을 눌러요. 그 시간 신청에서 빠지고 대기자가 올라오며, 이름은 그 시간의 '일정 변경' 줄에 남아요. 확정 마감 뒤에 새로 신청하면 바로 확정돼요. 확정해 놓고 마감 뒤에 일정 변경하거나, 확정도 안 하고 출발 때 빠지면(미확정 노쇼) 이번 주 '일정 위반'으로 이름 옆에 표시돼요. (수요일에 초기화)</p>
-              <p>10. 수요일 리셋 뒤에는 '지난 신청 불러오기'로 지난 신청을 골라 다시 등록할 수 있어요. 다시 등록한 뒤 지운 신청도 다시 불러올 수 있어요.</p>
-            </div>
-          )}
+        {isMobile && formPanelNode}
 
-          {restorableSchedules.length > 0 && (
-            <div className="restore-callout">
-              <div className="restore-callout-text">
-                <strong>지난 신청 {restorableSchedules.length}건이 있어요</strong>
-                <span>{restorableSchedules.map((entry) => formatScheduleKey(getScheduleKey(entry))).join(' / ')}</span>
-              </div>
-              <button
-                type="button"
-                className="secondary-button small-toggle"
-                onClick={openRestoreConfirm}
-                disabled={isSaving}
-              >
-                불러오기
-              </button>
-            </div>
-          )}
-
-          <div className="form-section">
-            {renderStepTitle(1, isCharacterInfoComplete, '내 캐릭터')}
-
-            {isCharacterInfoComplete && !characterEditOpen ? (
-              <div className="character-summary">
-                <img src={getClassIconPath(profile.className)} alt="" className="character-summary-icon" />
-                <span className="character-summary-text">
-                  <strong>{currentNickname}</strong>
-                  <span>{profile.className} · {profile.power} · {profile.leadReady === 'O' ? '리딩 가능' : '리딩 불가'}</span>
-                </span>
-                <button type="button" className="secondary-button small-toggle" onClick={() => setCharacterEditOpen(true)}>
-                  {myAltNicknames.length > 0 ? '캐릭터 · 정보 변경' : '정보 수정'}
-                </button>
-              </div>
-            ) : (
-              <>
-            {/* 모바일은 고칠 수 없는 닉네임 칸을 빼서 입력할 것만 보이게 한다. (부캐가 있으면 캐릭터를 골라야 하니 둔다) */}
-            {(!isMobile || myAltNicknames.length > 0) && (
-            <div className="field-group">
-              <div className="field-label-row">
-                <label htmlFor="nickname">{myAltNicknames.length > 0 ? '캐릭터' : '닉네임'}</label>
-                {supabase && (
-                  <button type="button" className="alt-manage-button" onClick={openAltManager}>
-                    부캐 관리{myAltNicknames.length > 0 ? ` (${myAltNicknames.length})` : ''}
-                  </button>
-                )}
-              </div>
-              {myAltNicknames.length > 0 ? (
-                <select
-                  id="nickname"
-                  value={currentNickname}
-                  onChange={(event) => confirmDiscardUnsaved() && switchCharacter(event.target.value)}
-                  title="신청할 캐릭터를 골라요. 부캐도 본캐 비밀번호로 저장돼요."
-                >
-                  {myCharacters.map((nickname) => (
-                    <option key={nickname} value={nickname}>
-                      {nickname === loggedInNickname ? `${nickname} (본캐)` : `${nickname} (부캐)`}
-                    </option>
-                  ))}
-                </select>
-              ) : (
-                <input
-                  id="nickname"
-                  type="text"
-                  value={profile.nickname}
-                  readOnly
-                  title="닉네임은 로그인한 닉네임으로 고정돼요."
-                />
-              )}
-            </div>
-            )}
-
-            <div className="two-column">
-              <div className="field-group">
-                <label htmlFor="className">직업</label>
-                <select
-                  id="className"
-                  value={profile.className}
-                  onChange={(event) => updateCharacterField('className', event.target.value)}
-                >
-                  <option value="" disabled>선택</option>
-                  {classOptions.map((className) => (
-                    <option key={className} value={className}>
-                      {className}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="field-group">
-                <label htmlFor="power">전투력</label>
-                {/* 직접 입력한다. 알아볼 수 있는 값이면 "950k" · "1250M" 형식으로 바꿔 두고, 칸을 벗어나면 그 형식으로 보여준다. */}
-                <input
-                  id="power"
-                  type="text"
-                  inputMode="decimal"
-                  autoComplete="off"
-                  placeholder="예: 950, 1250"
-                  value={powerDraft ?? profile.power}
-                  aria-invalid={powerError}
-                  onChange={(event) => {
-                    setPowerDraft(event.target.value)
-                    setPowerError(false)
-                    updateCharacterField('power', parsePowerInput(event.target.value) ?? '')
-                  }}
-                  onBlur={() => {
-                    // 잘못 쓴 값은 지우지 않고 남겨 두어 고칠 수 있게 한다.
-                    if (powerDraft !== null && powerDraft.trim() !== '' && !parsePowerInput(powerDraft)) {
-                      setPowerError(true)
-                    } else {
-                      setPowerDraft(null)
-                    }
-                  }}
-                />
-                {powerError && (
-                  <p className="field-hint field-error">{POWER_MIN_K} ~ {POWER_MAX_K} 사이 숫자로 입력해 주세요. (예: 950, 1250)</p>
-                )}
-              </div>
-            </div>
-
-            <div className="field-group">
-              <label>리딩 여부</label>
-              <div className="chip-grid segmented" role="group" aria-label="리딩 여부">
-                {[['O', '리딩 가능'], ['X', '리딩 불가']].map(([value, label]) => (
-                  <button
-                    key={value}
-                    type="button"
-                    className={profile.leadReady === value ? 'chip active' : 'chip'}
-                    aria-pressed={profile.leadReady === value}
-                    onClick={() => updateCharacterField('leadReady', value)}
-                  >
-                    <span className="chip-lead-mark"><LeadMark value={value} /></span>
-                    {label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {isCharacterInfoComplete && (
-              <button type="button" className="text-link-button character-collapse-button" onClick={() => setCharacterEditOpen(false)}>
-                한 줄로 접기
-              </button>
-            )}
-              </>
-            )}
-
-            {/* 신청마다 직업 · 전투력 · 리딩이 따로 저장되므로, 바꾼 값이 아직 안 들어간 신청이 있으면 한 번에 반영할 수 있게 한다. */}
-            {outdatedCharacterSchedules.length > 0 && (
-              <div className="character-sync-notice">
-                <span>
-                  저장된 신청 {outdatedCharacterSchedules.length}건이 예전 캐릭터 정보예요.
-                </span>
-                <button
-                  type="button"
-                  className="secondary-button small-toggle"
-                  onClick={handleCharacterSyncClick}
-                  disabled={isSaving}
-                >
-                  모두 반영
-                </button>
-              </div>
-            )}
-          </div>
-
-          <div className="form-section" id="schedule-target-field">
-            {renderStepTitle(2, isScheduleTargetSelected, '신청할 레이드')}
-
-            {/* 신청이 여러 개면 여기서 바로 바꿔 가며 고친다. (하나뿐이면 로그인할 때 이미 불러와 있다) */}
-            {mySavedSchedules.length > 1 && (
-              <div className="field-group">
-                <label>내 신청 불러오기</label>
-                <div className="chip-grid" role="group" aria-label="내 신청 불러오기">
-                  {mySavedSchedules.map((entry) => {
-                    const entryKey = getScheduleKey(entry)
-
-                    return (
-                      <button
-                        key={entryKey}
-                        type="button"
-                        className={entryKey === currentScheduleKey ? 'chip active' : 'chip'}
-                        aria-pressed={entryKey === currentScheduleKey}
-                        onClick={() => loadScheduleIntoForm(entry)}
-                      >
-                        {entry.raidName} {entry.difficulty} {entry.mode}
-                      </button>
-                    )
-                  })}
-                </div>
-              </div>
-            )}
-
-            {isMobile && isScheduleTargetSelected && !targetEditOpen ? (
-              <div className="target-summary">
-                <strong>{selectedRaidLabel} · {profile.difficulty} · {profile.mode}</strong>
-                {renderEntriesLeft(selectedRaidLabel, currentNickname)}
-                <button type="button" className="secondary-button small-toggle" onClick={() => setTargetEditOpen(true)}>
-                  변경
-                </button>
-              </div>
-            ) : (
-            <>
-            <div className={`field-group ${showTargetWarning && !selectedRaidLabel ? 'is-missing' : ''}`}>
-              <label>레이드</label>
-              <div className="chip-grid segmented raid-chip-grid" role="group" aria-label="레이드">
-                {raidOptions.map((raid) => {
-                  const isPreOpen = Boolean(getPreOpenRaid(raid.label, currentTime))
-
-                  return (
-                    <button
-                      key={raid.id}
-                      type="button"
-                      className={`chip${selectedRaidLabel === raid.label ? ' active' : ''}${isPreOpen ? ' is-pre-open' : ''}`}
-                      aria-pressed={selectedRaidLabel === raid.label}
-                      aria-haspopup={isPreOpen ? 'dialog' : undefined}
-                      onClick={() => {
-                        // 오픈 전 레이드는 한 번 확인한 뒤에 고른다. (이미 골라 둔 상태면 다시 묻지 않는다)
-                        if (isPreOpen && selectedRaidLabel !== raid.label) {
-                          setPreOpenConfirm({ raid, onConfirm: () => selectFormRaid(raid) })
-                          return
-                        }
-
-                        selectFormRaid(raid)
-                      }}
-                    >
-                      {raid.tag ? <span className="raid-chip-label">{raid.label}<br /><small>{raid.tag}</small></span> : raid.label}
-                      {isPreOpen && <small className="upcoming-date">{raid.openLabel} 오픈 · 미리 신청</small>}
-                    </button>
-                  )
-                })}
-                {upcomingRaids.map((raid) => (
-                  <button
-                    key={raid.id}
-                    type="button"
-                    className="chip upcoming"
-                    aria-haspopup="dialog"
-                    onClick={() => notifyUpcomingRaid(raid)}
-                  >
-                    <span className="upcoming-label">{raid.label}<br />{raid.tag}</span>
-                    <small className="upcoming-date">{raid.openDate} 오픈 예정</small>
-                  </button>
-                ))}
-              </div>
-
-              {/* 입장 조건이 있는 레이드(루드라 챌린지 1.2M 이상): 조건과, 지금 전투력이 모자라면 그 사실을 알린다. */}
-              {getRaidMinPowerK(selectedRaidLabel) > 0 && (
-                <p className={`field-hint raid-requirement${profile.power && isBelowRaidMinPower(selectedRaidLabel, profile.power) ? ' is-warn' : ''}`}>
-                  입장 조건: {formatRaidMinPower(selectedRaidLabel)}
-                  {profile.power && isBelowRaidMinPower(selectedRaidLabel, profile.power) && ` · 지금 전투력(${profile.power})으로는 신청할 수 없어요`}
-                </p>
-              )}
-
-              {/* 횟수 제한 레이드(에라쿠스 주 5회): 이 캐릭터의 남은 횟수와 직접 조정 */}
-              {currentEntryUsage && currentNickname && (
-                <div className={`entries-left-panel${currentEntryUsage.left === 0 ? ' is-empty' : ''}`}>
-                  <div className="entries-left-text">
-                    <span>
-                      이번 주 남은 횟수 <strong>{currentEntryUsage.left}/{currentEntryUsage.limit}</strong>
-                    </span>
-                    {/* 좁은 화면에서 항목 중간이 아니라 항목 사이에서 줄이 바뀌게 묶는다. */}
-                    <small className="entries-left-detail">
-                      <span>클리어 차감 {currentEntryUsage.cleared}회</span>
-                      {currentEntryUsage.adjustment > 0 && <span>직접 차감 {currentEntryUsage.adjustment}회</span>}
-                      {currentEntryUsage.adjustment < 0 && <span>직접 복구 {-currentEntryUsage.adjustment}회</span>}
-                      <span>1~3단계 합산</span>
-                    </small>
-                    {currentEntryUsage.left === 0 && <small className="entries-left-warn">횟수를 다 써서 새 시간은 신청할 수 없어요.</small>}
-                  </div>
-                  {/* 버튼은 화면에 보이는 '남은 횟수' 기준이다. −1은 쓴 횟수 +1, +1은 쓴 횟수 −1로 저장한다. */}
-                  <div className="entries-adjust" role="group" aria-label="남은 횟수 직접 조정">
-                    <button
-                      type="button"
-                      className="secondary-button small-toggle"
-                      aria-label="남은 횟수 1회 줄이기"
-                      title="레기온 밖에서 돌았으면 남은 횟수를 줄여요"
-                      disabled={isAdjustingEntries || currentEntryUsage.left <= 0}
-                      onClick={() => adjustEntryCount(1)}
-                    >
-                      −1
-                    </button>
-                    <button
-                      type="button"
-                      className="secondary-button small-toggle"
-                      aria-label="남은 횟수 1회 늘리기"
-                      title="클리어로 차감됐지만 실제로 안 들어갔으면 되돌려요"
-                      disabled={isAdjustingEntries || currentEntryUsage.used <= 0}
-                      onClick={() => adjustEntryCount(-1)}
-                    >
-                      +1
-                    </button>
-                  </div>
-                  <small className="entries-adjust-hint">레기온 밖에서 돌았으면 −1, 잘못 차감됐으면 +1</small>
-                </div>
-              )}
-            </div>
-
-            {/* 난이도가 3개 이상(초월 1~3단계)이면 난이도를 한 줄 전체로 쓰고 공략 방식은 아래로 내린다. */}
-            <div className={`two-column${getRaidDifficulties(selectedRaidLabel).length > 2 ? ' is-stacked' : ''}`}>
-              <div className={`field-group ${showTargetWarning && !profile.difficulty ? 'is-missing' : ''}`}>
-                <label>난이도</label>
-                <div className="chip-grid segmented" role="group" aria-label="난이도">
-                  {getRaidDifficulties(selectedRaidLabel).map((difficulty) => (
-                    <button
-                      key={difficulty}
-                      type="button"
-                      className={profile.difficulty === difficulty ? 'chip active' : 'chip'}
-                      aria-pressed={profile.difficulty === difficulty}
-                      onClick={() => setProfile((prev) => ({ ...prev, difficulty }))}
-                    >
-                      {difficulty}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className={`field-group ${showTargetWarning && !profile.mode ? 'is-missing' : ''}`}>
-                <label>공략 방식</label>
-                <div className="chip-grid segmented" role="group" aria-label="공략 방식">
-                  {modeOptions.map((mode) => (
-                    <button
-                      key={mode}
-                      type="button"
-                      className={profile.mode === mode ? 'chip active' : 'chip'}
-                      aria-pressed={profile.mode === mode}
-                      onClick={() => setProfile((prev) => ({ ...prev, mode }))}
-                    >
-                      {mode}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
-
-            {isMobile && isScheduleTargetSelected && (
-              <button type="button" className="text-link-button character-collapse-button" onClick={() => setTargetEditOpen(false)}>
-                한 줄로 접기
-              </button>
-            )}
-            </>
-            )}
-
-          </div>
-
-          <div className="form-section" id="schedule-day-field">
-            <div className="field-label-row">
-              {renderStepTitle(3, currentSelectedDays.length > 0, '요일 · 시간')}
-              {/* 주말 · 공휴일 낮시간(12~16시)은 켰을 때만 시간표에 줄이 생긴다. */}
-              {(!isMobile || isWeekendOrHolidayDate(weekDates[mobileCalendarDayIndex])) && (
-                <button
-                  type="button"
-                  className="secondary-button small-toggle"
-                  onClick={() => setShowDaytimeSlots((prev) => !prev)}
-                  aria-pressed={showDaytimeSlots}
-                >
-                  {showDaytimeSlots ? '낮시간 숨기기' : isMobile ? '낮시간 보기' : '주말 · 공휴일 낮시간 보기'}
-                </button>
-              )}
-            </div>
-            <p className="field-hint">
-              {!isScheduleTargetSelected
-                ? '레이드, 난이도, 공략 방식을 먼저 선택해 주세요.'
-                : isMobile
-                  ? '갈 수 있는 시간을 모두 눌러요. (24:00 = 밤 12시)'
-                  : '칸을 누르거나 끌어서 골라요. (24:00 = 밤 12시)'}
-            </p>
-            {preOpenRaid && isScheduleTargetSelected && (
-              <p className="field-hint pre-open-hint">
-                {preOpenRaid.openLabel} 오픈 전 미리 신청이에요. 고른 수~일 시간은 {preOpenRaid.openLabel}(수)부터 시작하는 주의 시간으로 저장돼요. 월 · 화는 오픈한 뒤에 고를 수 있어요.
-              </p>
-            )}
-            {isMobile ? renderMobileTimePicker() : (
-            <>
-            <div className="time-pick-wrap">
-              {/* 레이드 조합을 고르기 전에는 시간표 위에 안내를 덮어, 눌러도 왜 안 되는지 바로 알 수 있게 한다. */}
-              {!isScheduleTargetSelected && (
-                <button type="button" className="time-pick-overlay" onClick={warnScheduleTargetMissing}>
-                  <span className="time-pick-overlay-card">
-                    <strong>레이드 · 난이도 · 공략 방식을 먼저 골라 주세요</strong>
-                    <span>누르면 고르는 곳으로 이동해요 ↑</span>
-                  </span>
-                </button>
-              )}
-              <div className={`time-pick-grid ${isScheduleTargetSelected ? '' : 'is-disabled'}`} aria-label="요일 · 시간 선택">
-                <span className="time-pick-corner" aria-hidden="true" />
-                {weekdayNames.map((day, dayIndex) => (
-                  <button
-                    key={day}
-                    type="button"
-                    className={`time-pick-head${day === '토' ? ' is-sat' : ''}${day === '일' || holidaySet.has(formatIsoDate(weekDates[dayIndex])) ? ' is-sun' : ''}`}
-                    onClick={() => toggleTimeLine(formTimeRows.map((time) => [day, time]))}
-                    title={`${day}요일 전체 고르기 / 지우기`}
-                  >
-                    {day}
-                  </button>
-                ))}
-                {formTimeRows.map((time) => (
-                  <Fragment key={time}>
-                    <button
-                      type="button"
-                      className="time-pick-head is-row"
-                      onClick={() => toggleTimeLine(weekdayNames.map((day) => [day, time]))}
-                      title={`매일 ${formatTimeLabel(time)} 고르기 / 지우기`}
-                    >
-                      {formatTimeLabel(time)}
-                    </button>
-                    {weekdayNames.map((day) => {
-                      if (!getSelectableTimesForSelectedDay(day).includes(time)) {
-                        return <span key={`${day}-${time}`} className="time-pick-cell is-unavailable" aria-hidden="true" />
-                      }
-
-                      const isSelected = (currentDayTimeSelection[day] ?? []).includes(time)
-                      // 다른 캐릭터가 같은 레이드로 신청한 시간. 이미 골라 둔 시간이면 뺄 수 있게 눌리도록 둔다.
-                      const takenBy = takenSlots.get(`${day}|${time}`)
-                      // 다른 레이드로 신청한 시간. 막지 않고 점으로 표시만 한다.
-                      const otherRaids = otherRaidSlots.get(`${day}|${time}`)
-                      // 막힌 칸도 눌리게 두어(disabled 대신 aria-disabled), 누르면 이유를 알림으로 띄운다.
-                      const blockReason = getSlotBlockReason(day, time, isSelected)
-
-                      return (
-                        <button
-                          key={`${day}-${time}`}
-                          type="button"
-                          className={`time-pick-cell${isSelected ? ' is-selected' : ''}${takenBy ? ' is-taken' : ''}${otherRaids ? ' has-other-raid' : ''}${isFormSlotClosed(day, time) ? ' is-past' : ''}${blockReason ? ' is-blocked' : ''}`}
-                          aria-pressed={isSelected}
-                          aria-label={`${day}요일 ${formatTimeLabel(time)}`}
-                          aria-disabled={Boolean(blockReason)}
-                          aria-description={otherRaids ? describeOtherRaids(otherRaids) : undefined}
-                          title={blockReason || `${day}요일 ${formatTimeLabel(time)}${otherRaids ? `\n${describeOtherRaids(otherRaids)}` : ''}`}
-                          onPointerDown={(event) => startTimeDrag(event, day, time, isSelected)}
-                          onPointerEnter={(event) => continueTimeDrag(event, day, time)}
-                          onClick={(event) => handleTimeCellClick(event, day, time, isSelected)}
-                        >
-                          {isSelected ? '✓' : ''}
-                        </button>
-                      )
-                    })}
-                  </Fragment>
-                ))}
-              </div>
-            </div>
-            <div className="field-hint time-pick-legend">
-              <span><i className="time-pick-legend-swatch is-selected" aria-hidden="true" />고른 시간</span>
-              {takenSlots.size > 0 && (
-                <span><i className="time-pick-legend-swatch is-taken" aria-hidden="true" />다른 캐릭터로 신청함</span>
-              )}
-              {otherRaidSlots.size > 0 && (
-                <span><i className="other-raid-dot" aria-hidden="true" />다른 레이드도 신청함 (함께 신청 가능)</span>
-              )}
-              <span><i className="time-pick-legend-swatch is-past" aria-hidden="true" />{preOpenRaid ? '오픈 후에 고를 시간' : '지난 시간'}</span>
-              <span><i className="time-pick-legend-swatch is-unavailable" aria-hidden="true" />없는 시간</span>
-            </div>
-            </>
-            )}
-          </div>
-
-          {/* 저장하지 않은 변경이 있으면 저장 영역을 화면 아래에 붙여, 스크롤해도 저장 버튼을 놓치지 않게 한다. */}
-          <div className={`save-bar${hasUnsavedChanges ? ' is-pending' : ''}`}>
-            {/* 저장 버튼은 지금 폼의 레이드 조합만 저장하므로, 저장 안 된 다른 조합이 있으면 함께 알려 준다. */}
-            {hasUnsavedChanges && (
-              <div className="unsaved-notice" role="status">
-                <div className="unsaved-notice-text">
-                  <strong>저장하지 않은 변경이 있어요</strong>
-                  {/* 지금 고치는 조합 하나뿐이면 이름을 줄여 저장 바가 시간표를 덜 가리게 한다. */}
-                  {(unsavedScheduleKeys.length > 1 || unsavedScheduleKeys[0] !== currentScheduleKey) && (
-                    <span>{unsavedScheduleKeys.map(formatScheduleKey).join(' / ')}</span>
-                  )}
-                </div>
-                <div className="unsaved-notice-actions">
-                  <button
-                    type="button"
-                    className="secondary-button small-toggle"
-                    onClick={discardUnsavedChanges}
-                    disabled={isSaving}
-                  >
-                    변경 취소
-                  </button>
-                  {/* 저장 버튼은 지금 폼의 조합만 저장하므로, 다른 조합도 고쳐 뒀으면 한꺼번에 저장할 수 있게 한다. */}
-                  {unsavedScheduleKeys.some((key) => key !== currentScheduleKey) && (
-                    <button
-                      type="button"
-                      className="secondary-button small-toggle"
-                      onClick={handleSaveAllClick}
-                      disabled={isSaving}
-                    >
-                      모두 저장
-                    </button>
-                  )}
-                </div>
-              </div>
-            )}
-
-            <div className="member-actions">
-              <button type="button" className="primary-button" onClick={handleSaveClick} disabled={isSaving || isCurrentScheduleSaved}>
-                {isSaving
-                  ? '저장 중…'
-                  : isClearingSavedSchedule
-                    ? '이 신청 삭제'
-                    : isCurrentScheduleSaved
-                      ? '✓ 저장됨'
-                      : isMobile
-                        ? getDayTimePairs(currentDayTimeSelection).length > 0
-                          ? `시간 ${getDayTimePairs(currentDayTimeSelection).length}개 저장하기`
-                          : '시간을 고르면 저장할 수 있어요'
-                        : '캘린더에 저장'}
-              </button>
-            </div>
-          </div>
-
-          <div className="selected-summary saved-schedule-list">
-            <div className="saved-schedule-head">
-              <h3>내 신청 목록</h3>
-              {mySavedSchedules.length > 0 && <span className="saved-schedule-count">{mySavedSchedules.length}건</span>}
-            </div>
-            {mySavedSchedules.length > 0 ? (
-              <>
-                <p className="saved-schedule-hint">
-                  {isMobile
-                    ? "시간을 고치려면 '수정'을 눌러 주세요."
-                    : '시간을 누르면 그 시간만, 요일을 누르면 그 요일 전체를 지울 수 있어요.'}
-                </p>
-                <ul>
-                  {mySavedSchedules.map((entry) => {
-                    const entryKey = getScheduleKey(entry)
-                    const isEditing = entryKey === currentScheduleKey
-                    const isUnsaved = unsavedScheduleKeys.includes(entryKey)
-
-                    return (
-                      <li
-                        key={entryKey}
-                        className={`saved-schedule-item raid-${raidOptions.find((raid) => raid.label === entry.raidName)?.id ?? 'muspel'}${entry.attendance !== '참' ? ' is-absent' : ''}${isEditing ? ' is-editing' : ''}`}
-                      >
-                        <div className="saved-schedule-top">
-                          <div className="saved-schedule-title">
-                            <strong>{entry.raidName}</strong>
-                            <span className={`saved-schedule-tag ${entry.difficulty === '어려움' ? 'tag-hard' : 'tag-normal'}`}>{entry.difficulty}</span>
-                            <span className="saved-schedule-tag">{entry.mode}</span>
-                            {entry.attendance !== '참' && <span className="saved-schedule-tag tag-absent">불참</span>}
-                            {isUnsaved && <span className="saved-schedule-tag tag-unsaved">저장 안 됨</span>}
-                            {getEntriesLeft(entry.raidName, entry.nickname) === 0 && <span className="saved-schedule-tag tag-exhausted">횟수 소진</span>}
-                          </div>
-                          <div className="saved-schedule-actions">
-                            <button
-                              type="button"
-                              className="saved-schedule-edit"
-                              onClick={() => editSavedSchedule(entry)}
-                              disabled={isEditing && !isMobile}
-                              aria-label={`${entry.raidName} ${entry.difficulty} ${entry.mode} 신청 수정`}
-                            >
-                              {isEditing ? '수정 중' : '수정'}
-                            </button>
-                            <button
-                              type="button"
-                              className="saved-schedule-delete"
-                              onClick={() => deleteWithUndo(entry)}
-                              aria-label={`${entry.raidName} ${entry.difficulty} ${entry.mode} 신청 삭제`}
-                            >
-                              삭제
-                            </button>
-                          </div>
-                        </div>
-                        <div className="saved-slot-days">
-                          {weekdayNames
-                            .filter((day) => (entry.dayTimeSelection?.[day] ?? []).length > 0)
-                            .map((day) => (
-                              <div key={day} className="saved-slot-day">
-                                {/* 모바일은 스크롤하다 잘못 눌러 지워지지 않도록 보기 전용으로 두고, '수정'에서 고치게 한다. */}
-                                {isMobile ? (
-                                  <span className={`saved-slot-day-tag${day === '토' ? ' is-sat' : ''}${day === '일' ? ' is-sun' : ''}`}>{day}</span>
-                                ) : (
-                                <button
-                                  type="button"
-                                  className={`saved-slot-day-label${day === '토' ? ' is-sat' : ''}${day === '일' ? ' is-sun' : ''}`}
-                                  onClick={() => deleteWithUndo({ entry, day, time: null })}
-                                  title={`${day}요일 시간 전체 삭제`}
-                                  aria-label={`${day}요일 시간 전체 삭제`}
-                                >
-                                  {day}
-                                </button>
-                                )}
-                                <div className="saved-slot-times">
-                                  {[...entry.dayTimeSelection[day]]
-                                    .sort((a, b) => timeSlots.indexOf(a) - timeSlots.indexOf(b))
-                                    .map((time) => (isMobile ? (
-                                      <span key={time} className="saved-slot-tag">{formatTimeLabel(time)}</span>
-                                    ) : (
-                                      <button
-                                        key={time}
-                                        type="button"
-                                        className="saved-slot-chip"
-                                        onClick={() => deleteWithUndo({ entry, day, time })}
-                                        aria-label={`${day}요일 ${formatTimeLabel(time)} 삭제`}
-                                      >
-                                        <span className="saved-slot-chip-time">{formatTimeLabel(time)}</span>
-                                        <span className="saved-slot-chip-x" aria-hidden="true">×</span>
-                                      </button>
-                                    )))}
-                                </div>
-                              </div>
-                            ))}
-                        </div>
-                      </li>
-                    )
-                  })}
-                </ul>
-                <button type="button" className="secondary-button saved-schedule-clear" onClick={() => setClearAllConfirmOpen(true)}>
-                  내 신청 전체 삭제
-                </button>
-              </>
-            ) : (
-              <p className="saved-schedule-empty">아직 신청이 없어요.</p>
-            )}
-          </div>
-        </section>
+        {/* PC 왼쪽 내 칸: 지금 할 일(흩어져 있던 안내를 한곳에) + 레이드 신청. 스크롤 없이 한 화면에 들어가게 짧게 둔다.
+            화면은 왼쪽(신청) → 가운데(이번 주 현황) → 오른쪽(내 이번 주 일정 · 시간대 상세) 순서로 읽힌다. */}
+        {!isMobile && (
+          <aside className="my-column" aria-label="레이드 신청">
+            {/* 지금 할 일은 오른쪽 칸 맨 위에 있다. 오른쪽 칸을 접으면 급한 버튼이 사라지지 않게 여기로 온다. */}
+            {!sidePanel.open && myTodoNode}
+            {formPanelNode}
+          </aside>
+        )}
 
         <section className="panel calendar-panel">
           {/* PC: 오른쪽 영역을 탭으로 나눠 한 번에 하나만 보여 준다. (모바일은 하단 탭)
@@ -6269,21 +7203,21 @@ function App() {
                   {id === 'clear' && weeklyClears.length > 0 && <span className="members-view-count">{weeklyClears.length}</span>}
                 </button>
               ))}
+              {/* 가운데를 보는 방식: 간단히(작은 칸 + 오른쪽 칸에서 자세히) ↔ 자세히(가운데에서 이름까지 펼쳐 봄). 고른 것을 이 기기에 기억한다. */}
+              <button
+                type="button"
+                className="pc-view-toggle"
+                title={isCompactView ? '가운데에서 이름까지 펼쳐 보는 화면으로 바꿔요.' : '작은 칸으로 줄이고 오른쪽 칸에서 자세히 보는 화면으로 바꿔요.'}
+                onClick={() => setSidePanel((prev) => ({ ...prev, view: prev.view === 'full' ? 'compact' : 'full' }))}
+              >
+                {isCompactView ? '자세히 보기' : '간단히 보기'}
+              </button>
             </div>
           )}
 
           <div className="panel-header" data-section="calendar" data-pc="calendar">
             <div className="panel-header-title-wrap">
               <h2>주간 레이드 파티</h2>
-              <button
-                type="button"
-                className="help-toggle small"
-                onClick={() => setCalendarHelpOpen((prev) => !prev)}
-                aria-label="캘린더 사용 방법 보기"
-                aria-expanded={calendarHelpOpen}
-              >
-                ?
-              </button>
             </div>
             <div className="slot-legend" aria-label="리딩 여부 범례">
               {(!isMobile || isWeekendOrHolidayDate(weekDates[mobileCalendarDayIndex])) && (
@@ -6352,15 +7286,10 @@ function App() {
             )}
           </div>
 
-          {calendarHelpOpen && (
-            <div className="help-panel compact" data-section="calendar" data-pc="calendar">
-              <p>• 탭을 누르면 레이드 · 난이도 · 공략 방식을 바꿀 수 있어요.</p>
-              <p>• 각 시간칸은 해당 조건의 인원이 저장한 시간대를 보여줘요. 먼저 신청한 10명(초월 레이드는 5명)이 1공대(1파티)이고, 넘는 인원은 신청 순서대로 2공대(2파티)로 따로 보여요. 2공대까지 차면 그 뒤는 대기로 표시돼요. 그 시간에 리딩 가능으로 신청했다면 칸의 '배치'를 눌러 사람을 끌어(모바일은 눌러서) 공대 · A/B · 대기를 옮길 수 있고, 모두에게 같은 배치로 보여요. A/B 파티는 리딩 가능자와 치유성을 양쪽에 나누고 전투력이 비슷하도록 자동으로 나눠요.</p>
-              <p>• 추천 레이드 시간은 모든 레이드에서 아직 안 지난 시간 중 정원이 차고 리더가 있는 '출발 가능' 시간을 먼저, 그다음 인원이 많은 순서로 보여 줘요. 누르면 그 레이드 탭과 칸으로 이동해요.</p>
-              <p>• 한 타임에 한 포스, 한 파티당 5명씩 총 10명이 기준이며(초월 레이드는 5명 1파티), O는 리딩 가능, X는 리딩 불가를 뜻해요.</p>
-              <p>• 요일별 신청 현황에서는 해당 요일에 어떤 레이드와 시간대가 신청됐는지 한눈에 확인할 수 있어요.</p>
-            </div>
-          )}
+
+          {/* PC 간단히 보기: 작은 칸으로 된 요일별 현황과 파티 표. 자세한 것은 오른쪽 칸에서 본다. (아래의 자세한 화면은 CSS로 숨긴다) */}
+          {isCompactView && renderWeekCompact()}
+          {isCompactView && renderPartyCompact()}
 
           <div className="day-raid-summary-panel" data-section="day" data-pc="day">
             <div className="day-raid-summary-head">
@@ -6406,32 +7335,6 @@ function App() {
                 <small>{getPreOpenRaid(raidName, currentTime)?.openLabel} 오픈 · 다음 주 파티 보기 ›</small>
               </button>
             ))}
-            {/* 전날부터 시작 4시간 전까지: 내 신청 중 아직 참여 확정하지 않은 시간대 */}
-            {myPendingConfirms.length > 0 && (
-              <div className="confirm-needed" role="region" aria-label="참여 확정 필요">
-                <div className="confirm-needed-head">
-                  <strong>참여 확정이 필요해요 <span className="confirm-needed-count">{myPendingConfirms.length}건</span></strong>
-                  <small>마감 전까지 눌러 주세요. 못 가게 됐으면 '일정 변경'을 눌러요.</small>
-                </div>
-                {myPendingConfirms.map(({ nickname, slot }) => (
-                  <div key={`${nickname}-${getSlotLayoutKey({ ...slot, weekStart: weekStartKey })}`} className="confirm-needed-item">
-                    <span className="confirm-needed-slot">
-                      <strong>{slot.day} {formatTimeLabel(slot.time)}</strong> {slot.raidName} {slot.difficulty} · {slot.mode}
-                      {nickname !== loggedInNickname && <small> · {nickname}</small>}
-                      <small className="confirm-needed-deadline"> · {formatConfirmDeadline(getConfirmWindow(weekDates, slot.day, slot.time).closesAt)}까지</small>
-                    </span>
-                    <span className="confirm-needed-actions">
-                      <button type="button" className="primary-button small-toggle" disabled={isSaving} onClick={() => applySlotStatus(slot, 'confirm')}>
-                        참여 확정
-                      </button>
-                      <button type="button" className="secondary-button small-toggle" disabled={isSaving} onClick={() => applySlotStatus(slot, 'change')}>
-                        일정 변경
-                      </button>
-                    </span>
-                  </div>
-                ))}
-              </div>
-            )}
             {renderMobileDayTabs('day', (day) => dayRaidSummary.find((item) => item.day === day)?.raidGroups.length > 0)}
             <div className="day-raid-summary-grid" data-mobile-day={isMobile ? mobileCalendarDayIndex : undefined}>
               {visibleDayRaidSummary.map(({ day, raidGroups }, dayIndex) => {
@@ -6477,34 +7380,7 @@ function App() {
                     <div className="day-raid-list">
                       {raidGroups.map(({ label, raidName, difficulty, mode, times, timeMembers, members }) => {
                         const groupKey = `${day}-${label}`
-                        // rallyState: 준비 호출 중일 때 'checked' | 'waiting', 아니면 undefined
-                        // confirmState: 참여 확정 표시를 보여 줄 때 'confirmed' | 'unconfirmed', 아니면 undefined
-                        const renderMember = (member, keyPrefix, rallyState, confirmState) => (
-                          <span
-                            key={`${keyPrefix}-${member.nickname}-${member.className}`}
-                            className={`day-raid-member has-hover-tooltip ${member.leadReady === 'O' ? 'is-leader' : ''} ${rallyState ? `rally-${rallyState}` : ''} ${confirmState ? `is-${confirmState}` : ''}`}
-                            {...getMemberPillProps(member)}
-                          >
-                            {confirmState && (
-                              <span className={`confirm-tag ${confirmState === 'confirmed' ? 'is-done' : 'is-pending'}`}>
-                                {confirmState === 'confirmed' ? '확정' : '미확정'}
-                              </span>
-                            )}
-                            {rallyState && (
-                              <span className="day-raid-member-check" title={rallyState === 'checked' ? '준비 완료' : '아직 준비 안 함'}>
-                                {rallyState === 'checked' ? '✓' : '·'}
-                              </span>
-                            )}
-                            <img src={getClassIconPath(member.className)} alt={member.className} className="nickname-icon" />
-                            <span className={`member-name-wrap ${getNicknameClassName(member.nickname)}`}>
-                              <span>{member.nickname}</span>
-                              <span className="member-power-inline">{member.power}</span>
-                            </span>
-                            {renderViolationBadge(member.nickname)}
-                            {renderEntriesLeft(raidName, member.nickname)}
-                            <MemberTooltip member={member} ownerNickname={altOwnerByNickname.get(member.nickname)} showLead />
-                          </span>
-                        )
+                        const renderMember = renderDayRaidMember(raidName)
 
                         return (
                         <div key={groupKey} className="day-raid-bundle">
@@ -6512,373 +7388,7 @@ function App() {
                           {times.length > 0 ? (
                             // 시간대마다 한 줄: [시간 · 인원 수 · 직업 아이콘 · 참여(+)]. 누르면 인원 목록과 나머지 버튼이 펼쳐진다.
                             <div className="day-raid-time-rows">
-                              {times.map((time) => {
-                                const rowKey = `${groupKey}-${time}`
-                                const voters = timeMembers[time] ?? []
-                                // 리딩 가능자를 앞쪽에 두어 접힌 상태의 아이콘에도 먼저 보이게 한다.
-                                const timeVoters = members
-                                  .filter((member) => voters.includes(`${member.nickname}|${member.className}`))
-                                  .sort((a, b) => (b.leadReady === 'O') - (a.leadReady === 'O'))
-                                const isExpanded = Boolean(expandedSummaryRows[rowKey])
-                                const previewVoters = timeVoters.slice(0, SUMMARY_ICON_PREVIEW_LIMIT)
-                                const hiddenCount = timeVoters.length - previewVoters.length
-                                // 신청 순서로 정렬된 이 시간대 인원. 앞의 정원(10명, 초월 5명)이 1공대(초월은 1파티),
-                                // 그다음 정원만큼이 2공대(2파티), 나머지는 대기다. 리딩 가능자가 직접 옮겼으면 그 배치를 따른다.
-                                // 준비 확인 · 클리어는 파티마다 따로 한다.
-                                const slotFullSize = getRaidFullSize(raidName)
-                                const slotPeople = memberByRaidDateTime.get(`${day}-${time}`)?.[`${raidName} ${difficulty} ${mode}`] ?? []
-                                const slotRun = { weekStart: weekStartKey, day, time, raidName, difficulty, mode }
-                                const slotArrangement = getSlotArrangement(slotRun)
-                                const { groups: partyGroups, waiting: waitingPeople } = slotArrangement
-                                const hasMultipleParties = partyGroups.length > 1
-                                // 이 시간대에 투표한 사람만 표시할 수 있다. (DB 함수도 같은 규칙으로 막는다)
-                                // 부캐로 투표했으면 그 부캐로 표시한다. (같은 레이드 · 같은 시간은 한 캐릭터만 신청할 수 있어 많아야 하나)
-                                const mySlotNickname = timeVoters.find((member) => myCharacters.includes(member.nickname))?.nickname ?? ''
-                                const isSlotVoter = Boolean(mySlotNickname)
-                                // 내가 든 파티 번호 (대기면 0, 신청하지 않았으면 null)
-                                const myParty = isSlotVoter ? slotArrangement.partyOf.get(mySlotNickname) ?? null : null
-                                // 배치를 바꿀 수 있는 내 캐릭터 (리딩 가능으로 신청). 모바일은 이 카드 안에서 바로 바꾼다.
-                                const slotArranger = getSlotArranger(slotPeople)
-                                const isRowArranging = isMobile && Boolean(slotArranger) && arrangingSlot?.key === getSlotLayoutKey(slotRun)
-                                const editDisabledReason = !loggedInNickname
-                                  ? '로그인한 뒤에 표시할 수 있어요.'
-                                  : !isSlotVoter ? describeAuthResult('not_participant') : ''
-                                // 에라쿠스처럼 주간 횟수가 있는 레이드는 클리어를 O/X 대신 횟수로 센다.
-                                const hasWeeklyLimit = getRaidWeeklyLimit(raidName) > 0
-                                const isFullSlot = timeVoters.length >= slotFullSize
-                                // 시작 1시간 전부터 준비 확인을 시작할 수 있다. (지난 시간은 기록용으로 그대로 둔다)
-                                const canCallRally = getSlotStartDate(weekDates, day, time).getTime() - currentTime.getTime() <= RALLY_OPEN_BEFORE_MS
-                                const hasLeader = timeVoters.some((member) => member.leadReady === 'O')
-                                // 어제까지의 요일인데 준비 호출이 없으면 점선으로 흐리게 보여 준다. (DB에는 저장하지 않음)
-                                const isPastDay = weekDates[dayIndex].getTime() < activeDayStartTime
-                                // 전날부터 시작 전까지는 펼친 명단에 확정 · 미확정을 붙인다.
-                                const showConfirmMarks = isConfirmMarkPhase(getSlotConfirmPhase(slotRun))
-                                const getConfirmState = (member) => (showConfirmMarks
-                                  ? (getMemberSlotStatus(slotRun, member.nickname) === 'confirmed' ? 'confirmed' : 'unconfirmed')
-                                  : undefined)
-                                const slotNicknames = [...new Set(slotPeople.map((member) => member.nickname))]
-                                // 파티마다 준비 확인 · 클리어 기록 (2파티는 정원을 넘었을 때만 있다)
-                                const partyStates = partyGroups.map(({ party, members: partyMembers }) => {
-                                  const run = { ...slotRun, party }
-                                  const runKey = getRaidRunKey(run)
-                                  const runRecord = raidRunByKey.get(runKey)
-                                  const rosterNicknames = [...new Set(partyMembers.map((member) => member.nickname))]
-                                  const rallyCheckins = runRecord?.rallyCheckins ?? []
-                                  // 내 파티이거나, 내가 대기이거나, 이 파티로 출발 인원에 들어갔으면 이 파티 기록을 다룰 수 있다.
-                                  // 0/5가 되어 신청이 일정표에서 빠졌어도 이 파티로 출발했으면 클리어 · 되돌리기를 누를 수 있다. (DB도 출발 명단을 참여자로 본다)
-                                  const myDepartedNickname = isSlotVoter ? '' : myCharacters.find((name) => rallyCheckins.includes(name)) ?? ''
-                                  const canManage = (isSlotVoter && (myParty === party || myParty === 0 || rallyCheckins.includes(mySlotNickname))) || Boolean(myDepartedNickname)
-
-                                  return {
-                                    party,
-                                    run,
-                                    runKey,
-                                    runRecord,
-                                    partyMembers,
-                                    rosterNicknames,
-                                    rallyCheckins,
-                                    label: hasMultipleParties ? getPartyGroupLabel(raidName, party) : '',
-                                    isMine: myParty === party,
-                                    canManage,
-                                    canEdit: Boolean(loggedInNickname) && canManage && savingRunKey !== runKey,
-                                    disabledReason: myDepartedNickname && loggedInNickname ? '' : editDisabledReason || (isSlotVoter && !canManage ? describeAuthResult('other_party') : ''),
-                                    isRallyCalled: Boolean(runRecord?.rallyCalledAt),
-                                    isGathered: Boolean(runRecord?.gatheredAt),
-                                    checkedCount: rosterNicknames.filter((name) => rallyCheckins.includes(name)).length,
-                                    waitingNicknames: rosterNicknames.filter((name) => !rallyCheckins.includes(name)),
-                                    isMeChecked: rallyCheckins.includes(mySlotNickname),
-                                    // 실제로 출발한 사람 (다른 파티 · 대기자를 대신 골랐으면 그 사람도)
-                                    departedNicknames: slotNicknames.filter((name) => rallyCheckins.includes(name)),
-                                  }
-                                })
-                                const isAnyRallyCalled = partyStates.some((ps) => ps.isRallyCalled)
-                                const isAnyCleared = partyStates.some((ps) => Boolean(ps.runRecord?.cleared))
-                                const renderRally = (ps) => {
-                                  const { run, runRecord, rosterNicknames, isRallyCalled, isGathered, checkedCount, waitingNicknames, isMeChecked, departedNicknames } = ps
-
-                                  if (!isRallyCalled && !canCallRally) {
-                                    return ps.party === 1 ? <span className="day-raid-rally-hint">시작 1시간 전부터 준비 확인</span> : null
-                                  }
-
-                                  if (!isRallyCalled) {
-                                    // 다른 파티 사람에게는 이 파티의 준비 확인 버튼을 보여 주지 않는다.
-                                    if (isSlotVoter && !ps.canManage) {
-                                      return null
-                                    }
-
-                                    return (
-                                      <span
-                                        className={`day-raid-run-status day-raid-rally ${isPastDay ? 'is-auto' : ''}`}
-                                        title={ps.disabledReason || (isPastDay ? '준비 확인 없이 지난 요일이에요.' : `누르면 이 시간대${ps.label ? ` ${ps.label}` : ''} 인원에게 준비 확인을 보내요.`)}
-                                      >
-                                        <button
-                                          type="button"
-                                          className="day-raid-rally-button"
-                                          disabled={!ps.canEdit}
-                                          onClick={() => handleRallyClick(run, 'call', rosterNicknames)}
-                                        >
-                                          📣 준비 확인
-                                        </button>
-                                      </span>
-                                    )
-                                  }
-
-                                  return (
-                                    <span
-                                      className={`day-raid-run-status day-raid-rally ${isGathered ? 'is-yes' : 'is-pending'}`}
-                                      title={isGathered
-                                        ? `출발: ${departedNicknames.join(', ') || '없음'} · 확인 시작 ${runRecord.rallyCalledBy ?? '-'}`
-                                        : `확인 시작 ${runRecord.rallyCalledBy ?? '-'} · 기다리는 중: ${waitingNicknames.join(', ') || '없음'}`}
-                                    >
-                                      <span className="day-raid-run-label">
-                                        {isGathered
-                                          ? getDepartLabel(checkedCount, departedNicknames.length, rosterNicknames.length)
-                                          : `준비 ${checkedCount}/${rosterNicknames.length}`}
-                                      </span>
-                                      {/* 횟수 제한 레이드는 준비 완료를 누른 사람만 차감되므로, 시작한 뒤에 온 사람도 누를 수 있게 한다. */}
-                                      {(!isGathered || (hasWeeklyLimit && !isMeChecked)) && ps.isMine && (
-                                        <button
-                                          type="button"
-                                          className={`day-raid-rally-button ${isMeChecked ? 'active' : ''}`}
-                                          aria-pressed={isMeChecked}
-                                          disabled={!ps.canEdit}
-                                          onClick={() => handleRallyClick(run, isMeChecked ? 'uncheck' : 'check', rosterNicknames)}
-                                        >
-                                          {isMeChecked ? '준비 취소' : '✓ 준비 완료'}
-                                        </button>
-                                      )}
-                                      {/* 안 오는 사람이 있어도 클리어 표시까지 막히지 않게 한다. */}
-                                      {/* 미준비 인원이 신청을 지워 전원이 준비됐는데 전원 준비로 안 넘어간 경우에도 여기서 넘어갈 수 있다. */}
-                                      {!isGathered && ps.isMine && checkedCount > 0 && (
-                                        <button
-                                          type="button"
-                                          className="day-raid-rally-button"
-                                          title="아직 준비하지 않은 사람을 기다리지 않고 전원 준비로 넘어가요."
-                                          disabled={!ps.canEdit}
-                                          onClick={() => handleRallyClick(run, 'start', rosterNicknames)}
-                                        >
-                                          ▶ 이 인원으로 시작
-                                        </button>
-                                      )}
-                                      {isGathered && ps.canManage && (
-                                        <button
-                                          type="button"
-                                          className="day-raid-rally-button"
-                                          title="실제로 출발한 사람을 고쳐요."
-                                          disabled={!ps.canEdit}
-                                          onClick={() => handleRallyClick(run, 'members', rosterNicknames)}
-                                        >
-                                          출발 인원
-                                        </button>
-                                      )}
-                                      {/* 인원이 늘었을 때 디스코드로 한 번 더 알린다. (파티마다 준비 확인 알림 최대 2번) */}
-                                      {supabase && !isGathered && (runRecord.rallyNotifyCount ?? 0) < 2 && (!isSlotVoter || ps.canManage) && (
-                                        <button
-                                          type="button"
-                                          className="day-raid-rally-button"
-                                          title={ps.disabledReason || '디스코드로 준비 확인을 한 번 더 보내요.'}
-                                          disabled={!ps.canEdit}
-                                          onClick={() => handleRallyClick(run, 'remind', rosterNicknames)}
-                                        >
-                                          📣 다시 알림
-                                        </button>
-                                      )}
-                                      {(!isSlotVoter || ps.canManage) && (
-                                        <button
-                                          type="button"
-                                          className={isMobile ? 'day-raid-rally-button' : 'day-raid-run-button'}
-                                          aria-label={`${formatTimeLabel(time)}${ps.label ? ` ${ps.label}` : ''} 준비 확인 취소`}
-                                          title={ps.disabledReason || '준비 확인 취소'}
-                                          disabled={!ps.canEdit}
-                                          onClick={() => handleRallyClick(run, 'cancel', rosterNicknames)}
-                                        >
-                                          {isMobile ? '확인 취소' : '×'}
-                                        </button>
-                                      )}
-                                    </span>
-                                  )
-                                }
-                                const renderRunStatus = (ps, field, fieldLabel) => {
-                                  const value = ps.runRecord?.[field] ?? null
-                                  const changedBy = ps.runRecord?.clearedBy
-                                  const isLocked = !ps.isGathered
-                                  const disabledReason = ps.disabledReason || (isLocked ? describeAuthResult('not_gathered') : '')
-
-                                  return (
-                                    <span
-                                      className={`day-raid-run-status ${value ? `is-${value === 'O' ? 'yes' : 'no'}` : ''}`}
-                                      title={disabledReason || (value && changedBy ? `${fieldLabel} ${value} · ${changedBy}` : `${fieldLabel} 여부`)}
-                                    >
-                                      <span className="day-raid-run-label">{fieldLabel}</span>
-                                      {['O', 'X'].map((option) => (
-                                        <button
-                                          key={option}
-                                          type="button"
-                                          className={`day-raid-run-button ${value === option ? 'active' : ''}`}
-                                          aria-pressed={value === option}
-                                          aria-label={`${formatTimeLabel(time)}${ps.label ? ` ${ps.label}` : ''} ${fieldLabel} ${option}`}
-                                          disabled={!ps.canEdit || isLocked}
-                                          onClick={() => handleRunStatusClick(ps.run, field, option)}
-                                        >
-                                          <LeadMark value={option} />
-                                        </button>
-                                      ))}
-                                    </span>
-                                  )
-                                }
-
-                                // 접힌 줄에는 지금 할 일이 있을 때만 버튼을 보여 준다. (내 시간의 준비 확인 · 출발 · 클리어)
-                                // 0/5가 되어 신청이 빠졌어도 출발한 내 캐릭터가 있으면 클리어 · 되돌리기를 바로 누를 수 있게 연다.
-                                const isMyDeparted = !isSlotVoter && partyStates.some((ps) => myCharacters.some((name) => ps.rallyCheckins.includes(name)))
-                                const isActionOpen = isExpanded
-                                  || (isSlotVoter && (isAnyRallyCalled || isAnyCleared || (canCallRally && !isPastSlot(day, time))))
-                                  || (isMyDeparted && (isAnyRallyCalled || isAnyCleared))
-                                // 내 시간이 아닌 줄의 진행 상태는 짧은 글자로만 보여 준다. (2파티면 파티마다)
-                                const getProgressText = (ps) => (
-                                  ps.runRecord?.cleared === 'O' ? '클리어'
-                                    : ps.runRecord?.cleared === 'X' ? '실패'
-                                    : ps.isGathered ? '출발' : ps.isRallyCalled ? '준비 중' : ''
-                                )
-                                const progressText = isActionOpen ? ''
-                                  : partyStates
-                                    .map((ps) => [ps.label, getProgressText(ps)])
-                                    .filter(([, text]) => text)
-                                    .map(([label, text]) => (label ? `${label} ${text}` : text))
-                                    .join(' · ')
-                                const isProgressFailed = partyStates.every((ps) => ps.runRecord?.cleared === 'X' || !getProgressText(ps))
-                                  && partyStates.some((ps) => ps.runRecord?.cleared === 'X')
-
-                                return (
-                                  <div key={rowKey} id={`day-raid-row-${rowKey}`} className={`day-raid-time-row ${isExpanded ? 'expanded' : ''} ${isSlotVoter ? 'is-mine' : ''}`}>
-                                    <div className="day-raid-time-head">
-                                    <button
-                                      type="button"
-                                      className="day-raid-time-toggle"
-                                      aria-expanded={isExpanded}
-                                      title={isExpanded ? '접기' : `${formatTimeLabel(time)} 인원 펼치기`}
-                                      onClick={() => setExpandedSummaryRows((prev) => ({ ...prev, [rowKey]: !prev[rowKey] }))}
-                                    >
-                                      <span className={`day-raid-time-tag ${isFullSlot ? 'is-full' : ''}`}>
-                                        {formatTimeLabel(time)}
-                                        <span className="day-raid-time-count">{formatArrangementHeadcount(slotArrangement, slotFullSize)}</span>
-                                      </span>
-                                      {isSlotVoter && <span className="my-slot-badge">내 시간{hasMultipleParties && myParty ? ` · ${getPartyGroupLabel(raidName, myParty)}` : ''}</span>}
-                                      {renderConfirmCount(slotRun, slotArrangement)}
-                                      {!hasLeader && <span className="slot-warn" title="리딩 가능한 사람이 없어요">리더 없음</span>}
-                                      {progressText && <span className={`day-raid-progress ${isProgressFailed ? 'is-failed' : ''}`}>{progressText}</span>}
-                                      {!isExpanded && (
-                                        <span className="day-raid-icon-stack" aria-hidden="true">
-                                          {previewVoters.map((member) => (
-                                            <img
-                                              key={`${rowKey}-${member.nickname}-${member.className}`}
-                                              src={getClassIconPath(member.className)}
-                                              alt=""
-                                              className={`day-raid-stack-icon ${member.leadReady === 'O' ? 'is-leader' : ''}`}
-                                            />
-                                          ))}
-                                          {hiddenCount > 0 && <span className="day-raid-stack-more">+{hiddenCount}</span>}
-                                        </span>
-                                      )}
-                                      <span className="day-raid-toggle-arrow" aria-hidden="true">
-                                        {isExpanded ? '▴' : '▾'}
-                                      </span>
-                                    </button>
-                                    {renderJoinButton(slotRun, slotPeople.length, 'is-compact')}
-                                    {/* 리딩 가능으로 신청한 칸은 오른쪽 위에 '배치'. (이미 신청한 칸이라 참여 버튼과 함께 나오지 않는다)
-                                        모바일은 이 카드 안에서 바로 바꾸고, PC는 아래 파티 표의 그 칸으로 내려가 끌어 옮긴다. */}
-                                    {slotArranger && !isRowArranging && (
-                                      <button
-                                        type="button"
-                                        className="slot-arrange-button is-entry day-raid-arrange-button"
-                                        aria-label={`${day}요일 ${formatTimeLabel(time)} ${raidName} ${difficulty} ${mode} 배치 바꾸기`}
-                                        title="사람을 옮겨 공대 · 파티 · 대기를 바꿔요. 모두에게 같은 배치로 보여요."
-                                        onClick={() => {
-                                          if (isMobile) {
-                                            setArrangingSlot({ key: getSlotLayoutKey(slotRun), picked: null })
-                                            return
-                                          }
-
-                                          openSlotArrangement(slotRun)
-                                        }}
-                                      >
-                                        <span className="slot-arrange-icon" aria-hidden="true">⇄</span> 배치
-                                      </button>
-                                    )}
-                                    </div>
-                                    {/* 전날부터 시작 전까지 내 시간대에 참여 확정 · 일정 변경 버튼, 그리고 일정 변경한 사람 줄 */}
-                                    {isSlotVoter && renderConfirmBar(slotRun, mySlotNickname)}
-                                    {renderChangedLine(slotRun, slotPeople)}
-                                    {/* 버튼은 내가 신청한 시간대에만 보인다. 남의 시간대는 이미 진행된 준비 · 클리어 기록만 보여 준다.
-                                        클리어는 전원 준비가 끝나야 고를 수 있어서 그 전에는 숨긴다. 2파티면 파티마다 한 줄씩 보여 준다. */}
-                                    {isActionOpen && (isSlotVoter || isAnyRallyCalled || isAnyCleared) && partyStates.map((ps) => {
-                                      const rallyNode = (isSlotVoter || ps.isRallyCalled) ? renderRally(ps) : null
-                                      const showClear = ps.isGathered || Boolean(ps.runRecord?.cleared)
-
-                                      if (!rallyNode && !showClear) {
-                                        return null
-                                      }
-
-                                      return (
-                                        <Fragment key={ps.runKey}>
-                                          <div className={`day-raid-run-row ${ps.label ? 'has-party' : ''}`}>
-                                            {ps.label && <span className={`day-raid-party-tag ${ps.isMine ? 'is-mine' : ''}`}>{ps.label}</span>}
-                                            {rallyNode}
-                                            {showClear && (hasWeeklyLimit
-                                              ? renderClearCounter({ run: ps.run, record: ps.runRecord, canEdit: ps.canEdit && ps.isGathered, disabledReason: ps.disabledReason || (ps.isGathered ? '' : describeAuthResult('not_gathered')), partyLabel: ps.label })
-                                              : renderRunStatus(ps, 'cleared', '클리어'))}
-                                          </div>
-                                          {hasWeeklyLimit && (ps.isGathered || ps.runRecord?.cleared === 'O') && renderClearEntries(ps.run, ps.runRecord, ps.rosterNicknames, ps.departedNicknames)}
-                                          {/* 호출 중에는 아직 체크하지 않은 인원을 펼치지 않아도 보이게 한다. (모바일은 마우스 올리기가 없음) */}
-                                          {ps.isRallyCalled && !ps.isGathered && ps.waitingNicknames.length > 0 && (
-                                            <div className="day-raid-rally-waiting">
-                                              <span className="day-raid-rally-waiting-label">{ps.label ? `${ps.label} ` : ''}아직 {ps.waitingNicknames.length}명</span>
-                                              {ps.waitingNicknames.map((name) => (
-                                                <span
-                                                  key={`${ps.runKey}-waiting-${name}`}
-                                                  className={`day-raid-rally-waiting-name ${myCharacters.includes(name) ? 'is-me' : ''}`}
-                                                >
-                                                  {name}
-                                                </span>
-                                              ))}
-                                            </div>
-                                          )}
-                                        </Fragment>
-                                      )
-                                    })}
-                                    {/* 모바일에서 배치를 바꾸는 중이면 명단 대신 공대 · A/B · 대기 보드를 보여 준다. */}
-                                    {isRowArranging && (
-                                      <div className="day-raid-arrange-board">
-                                        {renderArrangeHint()}
-                                        {renderPartyBoard({ slot: slotRun, arrangement: slotArrangement, arrangerNickname: slotArranger, isArranging: true, keyPrefix: `${rowKey}-board` })}
-                                        {renderArrangeActions({ slot: slotRun, arrangement: slotArrangement, arrangerNickname: slotArranger })}
-                                      </div>
-                                    )}
-                                    {isExpanded && !isRowArranging && (
-                                      <div className="day-raid-members">
-                                        {partyStates.map((ps) => (
-                                          <Fragment key={`${rowKey}-party-${ps.party}`}>
-                                            {ps.label && (
-                                              <span className="day-raid-overflow-label day-raid-party-label">
-                                                {ps.label} ({ps.partyMembers.length}/{slotFullSize})
-                                              </span>
-                                            )}
-                                            {timeVoters.filter((member) => ps.rosterNicknames.includes(member.nickname)).map((member) => renderMember(
-                                              member,
-                                              `${rowKey}-p${ps.party}`,
-                                              ps.isRallyCalled ? (ps.rallyCheckins.includes(member.nickname) ? 'checked' : 'waiting') : undefined,
-                                              getConfirmState(member),
-                                            ))}
-                                          </Fragment>
-                                        ))}
-                                        {waitingPeople.length > 0 && (
-                                          <span className="day-raid-overflow-label">대기 (신청 순)</span>
-                                        )}
-                                        {waitingPeople.map((member) => renderMember(member, `${rowKey}-overflow`, undefined, getConfirmState(member)))}
-                                      </div>
-                                    )}
-                                  </div>
-                                )
-                              })}
+                              {times.map((time) => renderDayRaidRow({ day, dayIndex, groupKey, raidName, difficulty, mode, timeMembers, members, time }))}
                             </div>
                           ) : (
                             <>
@@ -6988,27 +7498,6 @@ function App() {
                 </div>
               ))}
               {weeklyClears.length === 0 && <span className="empty-role">{getEmptyText('아직 클리어한 레이드가 없어요')}</span>}
-            </div>
-
-            {/* 이번 주 일정 위반: 기록 · 표시만 하고 수요일 초기화 때 사라진다. */}
-            <div className="violation-summary">
-            <h4 className="violation-head">
-              이번 주 일정 위반
-              <small>미확정 노쇼 · 확정 후 일정 변경 · 수요일에 초기화</small>
-            </h4>
-            {weeklyViolations.length > 0 ? (
-              <ul className="violation-list">
-                {weeklyViolations.map(({ nickname, type, slot }) => (
-                  <li key={`${type}-${nickname}-${getSlotLayoutKey(slot)}-${slot.party ?? 1}`}>
-                    <strong>{nickname}</strong>
-                    <span className={`violation-type is-${type}`}>{type === 'noshow' ? '미확정 노쇼' : '확정 후 일정 변경'}</span>
-                    <span className="violation-slot">{slot.day}요일 {formatTimeLabel(slot.time)} · {slot.raidName} {slot.difficulty} · {slot.mode}</span>
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <span className="empty-role">{getEmptyText('이번 주 일정 위반이 없어요')}</span>
-            )}
             </div>
           </div>
           )}
@@ -7307,6 +7796,44 @@ function App() {
           )}
 
         </section>
+
+        {/* PC 오른쪽 칸: 내 이번 주 일정 + 시간대 상세. 처음부터 열려 있고 닫기로 접는다. (신청은 왼쪽 칸에서 한다) */}
+        {!isMobile && (
+          <aside className={`side-column ${sidePanel.open ? '' : 'is-closed'}`} aria-label="내 일정과 시간대 상세">
+            {!sidePanel.open && (
+              <button
+                type="button"
+                className="side-open-button"
+                onClick={() => setSidePanel((prev) => ({ ...prev, open: true }))}
+                title="시간대 상세를 다시 열어요."
+              >
+                <span aria-hidden="true">‹</span> 상세 열기
+              </button>
+            )}
+            {/* 접었을 때는 그리지 않는다. (숨긴 채 두면 같은 버튼이 두 벌 생긴다) */}
+            {sidePanel.open && (
+            <div className="side-body">
+              <div className="side-head">
+                <h2 className="side-title">내 일정 · 상세</h2>
+                <button
+                  type="button"
+                  className="secondary-button small-toggle side-close-button"
+                  onClick={() => setSidePanel((prev) => ({ ...prev, open: false }))}
+                  title="오른쪽 칸을 접어요. 접은 상태는 이 기기에 기억돼요."
+                >
+                  닫기 <span aria-hidden="true">›</span>
+                </button>
+              </div>
+              {myTodoNode}
+              {/* 내 이번 주 일정: 누르면 바로 아래 시간대 상세가 그 시간으로 바뀐다 */}
+              <section className="panel my-schedule">
+                {myWeekNode}
+              </section>
+              {renderSideSlot()}
+            </div>
+            )}
+          </aside>
+        )}
       </main>
     </div>
   )

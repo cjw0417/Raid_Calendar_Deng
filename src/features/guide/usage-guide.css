@@ -1,0 +1,553 @@
+/* 사용 가이드: 화면 그림 + 번호 설명. 색은 앱의 토큰을 쓰고, 여기서만 쓰는 색은 아래에 토큰으로 둔다. */
+.usage-guide-backdrop {
+  --ug-scrim: rgba(3, 7, 15, 0.72);
+  --ug-pin: #ff6b9a;
+  --ug-pin-ink: #1a0710;
+  --ug-ok: #4cc38a;
+  --ug-warn: #f0b45a;
+  --ug-lead: #ff6b6b;
+  --ug-on-accent: #10131f;
+  position: fixed;
+  inset: 0;
+  z-index: 1100;
+  display: flex;
+  justify-content: center;
+  align-items: stretch;
+  background: var(--ug-scrim);
+}
+
+.usage-guide {
+  width: min(1080px, 100%);
+  margin: 24px;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-radius: 18px;
+  border: 1px solid var(--line);
+  background: var(--bg-shell);
+  color: var(--text);
+  font-size: 15px;
+  line-height: 1.65;
+  overflow: hidden;
+}
+
+.usage-guide-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.usage-guide-head h2 {
+  margin: 0;
+  font-size: 20px;
+}
+
+.usage-guide-head p {
+  margin: 2px 0 0;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.usage-guide-close,
+.usage-guide-done {
+  flex: none;
+  min-height: 44px;
+  padding: 0 18px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--bg-control);
+  color: var(--text);
+  font-weight: 700;
+  font-size: 15px;
+}
+
+.usage-guide-done {
+  justify-self: center;
+  min-width: 200px;
+}
+
+.usage-guide-nav {
+  display: flex;
+  gap: 6px;
+  padding: 10px 18px;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--line-faint);
+}
+
+.usage-guide-nav button {
+  flex: none;
+  min-height: 44px;
+  padding: 0 14px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: var(--bg-control);
+  color: var(--text-muted);
+  font-weight: 700;
+  font-size: 14px;
+  white-space: nowrap;
+}
+
+.usage-guide-nav button.active {
+  background: var(--accent);
+  color: var(--ug-on-accent);
+}
+
+.usage-guide-close:focus-visible,
+.usage-guide-done:focus-visible,
+.usage-guide-nav button:focus-visible {
+  outline: 2px solid var(--accent-line);
+  outline-offset: 2px;
+}
+
+.usage-guide-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 20px 18px 28px;
+  display: grid;
+  gap: 32px;
+  align-content: start;
+}
+
+.ug-chapter {
+  display: grid;
+  gap: 14px;
+  scroll-margin-top: 4px;
+}
+
+.ug-chapter-head {
+  display: grid;
+  gap: 4px;
+}
+
+.ug-chapter-no {
+  color: var(--accent-line);
+  font-size: 13px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+
+.ug-chapter h3 {
+  margin: 0;
+  font-size: 18px;
+}
+
+.ug-lead {
+  margin: 0;
+  color: var(--text-muted);
+}
+
+/* 그림 | 번호 설명 */
+.ug-sheet {
+  display: grid;
+  grid-template-columns: minmax(0, 340px) minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+  padding: 16px;
+  border-radius: 14px;
+  border: 1px solid var(--line-soft);
+  background: var(--bg-panel);
+}
+
+.ug-figure {
+  display: grid;
+  gap: 12px;
+  padding: 14px 12px;
+  border-radius: 18px;
+  border: 1px solid var(--line);
+  background: var(--bg-page);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.ug-card {
+  position: relative;
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--bg-card);
+}
+
+.ug-card.is-alert {
+  outline: 1px solid var(--ug-warn);
+}
+
+.ug-pin,
+.ug-num {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--ug-pin);
+  color: var(--ug-pin-ink);
+  font-size: 12px;
+  font-weight: 800;
+  font-style: normal;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.ug-pin {
+  position: absolute;
+  top: -9px;
+  left: -9px;
+  z-index: 1;
+  box-shadow: 0 0 0 2px var(--bg-page);
+}
+
+.ug-row,
+.ug-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ug-line {
+  position: relative;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--bg-control);
+}
+
+.ug-caption {
+  position: relative;
+  color: var(--accent-line);
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.ug-muted {
+  color: var(--text-muted);
+}
+
+.ug-ok {
+  color: var(--ug-ok);
+  font-weight: 700;
+}
+
+.ug-warn {
+  color: var(--ug-warn);
+  font-weight: 700;
+}
+
+.ug-link {
+  color: var(--accent-line);
+  text-decoration: underline;
+}
+
+.ug-btns {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.ug-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--bg-control);
+  color: var(--text);
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.ug-btn.is-primary {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--ug-on-accent);
+}
+
+.ug-btn.is-join {
+  border-color: var(--ug-ok);
+  color: var(--ug-ok);
+  background: transparent;
+}
+
+.ug-btn.is-wide {
+  display: flex;
+}
+
+.ug-btn.is-round {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border-radius: 50%;
+}
+
+.ug-chip {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.ug-chip.is-me {
+  border-color: var(--accent);
+  color: var(--accent-line);
+}
+
+.ug-chip.is-ok {
+  border-color: var(--ug-ok);
+  color: var(--ug-ok);
+}
+
+.ug-person {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-weight: 700;
+}
+
+.ug-person img {
+  flex: none;
+  border-radius: 4px;
+}
+
+.ug-person .ug-muted {
+  font-weight: 500;
+}
+
+.ug-ring {
+  position: relative;
+  flex: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 3px solid var(--ug-lead);
+}
+
+.ug-ring .ug-pin {
+  top: -16px;
+  left: 8px;
+}
+
+.ug-cols {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.ug-cols > div {
+  display: grid;
+  gap: 6px;
+  align-content: start;
+  min-width: 0;
+}
+
+.ug-days {
+  flex: 1;
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 4px;
+}
+
+.ug-days span,
+.ug-times span {
+  padding: 5px 0;
+  border-radius: 8px;
+  background: var(--bg-control);
+  color: var(--text-muted);
+  font-weight: 700;
+  text-align: center;
+}
+
+.ug-times {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+.ug-days .is-on,
+.ug-times .is-on {
+  background: var(--accent);
+  color: var(--ug-on-accent);
+}
+
+.ug-tabbar {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 4px;
+}
+
+.ug-tabbar span {
+  position: relative;
+  padding: 8px 0;
+  border-radius: 10px;
+  background: var(--bg-control);
+  color: var(--text-muted);
+  font-weight: 700;
+  text-align: center;
+}
+
+.ug-tabbar .is-on {
+  color: var(--text);
+  outline: 1px solid var(--accent);
+}
+
+.ug-tabbar .ug-pin {
+  left: 2px;
+}
+
+/* 한 주의 흐름: 실제 순서라서 번호를 붙인다 */
+.ug-flow {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+  counter-reset: ug-flow;
+}
+
+.ug-flow li {
+  counter-increment: ug-flow;
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr);
+  column-gap: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--bg-card);
+}
+
+.ug-flow li::before {
+  content: counter(ug-flow);
+  grid-row: span 2;
+  align-self: center;
+  color: var(--accent-line);
+  font-weight: 800;
+  font-size: 15px;
+  text-align: center;
+}
+
+.ug-flow span {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+/* 번호 설명 */
+.ug-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 14px;
+}
+
+.ug-steps li {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr);
+  gap: 10px;
+}
+
+.ug-num {
+  margin-top: 2px;
+}
+
+.ug-steps strong {
+  display: block;
+}
+
+.ug-notes {
+  padding: 12px 16px;
+  border-radius: 12px;
+  background: var(--bg-inset);
+  color: var(--text-muted);
+  font-size: 14px;
+}
+
+.ug-notes strong {
+  color: var(--text);
+}
+
+.ug-notes ul {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 4px;
+}
+
+.ug-faq {
+  margin: 0;
+  display: grid;
+  gap: 10px;
+}
+
+.ug-faq > div {
+  padding: 12px 16px;
+  border-radius: 12px;
+  border: 1px solid var(--line-soft);
+  background: var(--bg-panel);
+}
+
+.ug-faq dt {
+  font-weight: 700;
+}
+
+.ug-faq dd {
+  margin: 4px 0 0;
+  color: var(--text-muted);
+}
+
+/* 휴대폰: 화면을 꽉 채우고, 그림 아래에 설명을 둔다 */
+@media (max-width: 640px) {
+  .usage-guide {
+    margin: 0;
+    border-radius: 0;
+    border: none;
+  }
+
+  .usage-guide-head {
+    padding: calc(12px + env(safe-area-inset-top, 0px)) 14px 12px;
+  }
+
+  .usage-guide-nav {
+    padding: 8px 14px;
+  }
+
+  .usage-guide-body {
+    padding: 16px 14px calc(24px + env(safe-area-inset-bottom, 0px));
+    gap: 28px;
+  }
+
+  .ug-sheet {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 12px;
+  }
+}
+
+/* 가이드를 여는 곳: 첫 사용 안내 팝업의 버튼 */
+.mobile-guide-more {
+  margin-bottom: 8px;
+}
+
+
+/* 휴대폰 하단 탭 다섯 개 (홈 · 이번 주 · 파티 · 신청 · 인원) */
+.ug-tabbar.is-five {
+  grid-template-columns: repeat(5, 1fr);
+  gap: 3px;
+}
+
+.ug-tabbar.is-five span {
+  font-size: 12px;
+  white-space: nowrap;
+}

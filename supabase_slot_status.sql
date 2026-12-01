@@ -9,12 +9,11 @@
 --     확정하지 않은 사람은 자리를 그대로 두고 "미확정"으로만 보인다.
 --   - 일정 변경: 다른 시간에 가기로 한 사람이 누른다. 그 시간대 신청이 일정표에서 빠지고(대기 1번이 올라온다),
 --     이름은 그 시간대의 "일정 변경" 줄에 남는다. 시작 전까지 누를 수 있다. 다시 신청하면 일정 변경 표시는 지워진다.
+--     일정 변경이 생기면 디스코드로 알린다. 같은 시간대에서는 처음 한 번만 보내고, 그 뒤 변경은 앱에서만 보인다.
 --   - 신청에서 시간대를 빼면 그 시간대의 확정 표시도 지워진다. (트리거)
 --   - 확정 마감 뒤에 새로 신청한 시간은 자동으로 확정된다. (그때 신청하는 것 자체가 간다는 뜻)
---   - 일정 위반 (이번 주만, 기록 · 표시만):
---       확정 후 일정 변경: 확정해 놓고 마감 뒤에 일정 변경을 누름 → raid_slot_status.late_change
---       미확정 노쇼: 파티가 출발할 때(전원 준비 · 이 인원으로 시작) 그 파티 정원에 있었는데 확정도 안 했고 출발 명단에도 없음
---                   → raid_runs.no_shows (준비 확인을 한 시간대만 판정할 수 있다)
+--   - 일정 위반(확정 후 마감 뒤 일정 변경 · 미확정 노쇼)은 2026-12-01에 없앴다.
+--     이 파일을 실행하면 예전 기록(raid_slot_status.late_change, raid_runs.no_shows)과 노쇼 트리거가 지워진다. (맨 아래 5번)
 --
 -- 상태 보기:
 --   select * from public.raid_slot_status
@@ -36,9 +35,6 @@ create table if not exists public.raid_slot_status (
   primary key (week_start, day, time, raid_name, difficulty, mode, nickname)
 );
 
--- 확정해 놓고 마감 뒤에 일정 변경했는지 (일정 위반)
-alter table public.raid_slot_status add column if not exists late_change boolean not null default false;
-
 alter table public.raid_slot_status enable row level security;
 
 drop policy if exists "Anyone can read raid slot status" on public.raid_slot_status;
@@ -59,6 +55,20 @@ begin
   end if;
 end;
 $$;
+
+-- 일정 변경 디스코드 알림을 보낸 시간대 (시간대마다 한 번만 보낸다. 앱에서 읽지 않는다)
+create table if not exists public.raid_slot_change_notices (
+  week_start date not null,
+  day text not null,
+  time text not null,
+  raid_name text not null,
+  difficulty text not null,
+  mode text not null,
+  sent_at timestamptz not null default now(),
+  primary key (week_start, day, time, raid_name, difficulty, mode)
+);
+
+alter table public.raid_slot_change_notices enable row level security;
 
 -- 2. 확정을 받는 시각. 앱의 getConfirmWindow(src/lib/schedule.js)와 같은 기준이어야 한다. (한국 시간)
 --    금 ~ 화 레이드: 이틀 전 13:00 ~ 전날 00:00 (예: 토요일 레이드 → 목 13:00 ~ 금 00:00)
@@ -92,7 +102,7 @@ revoke execute on function public._slot_confirm_times(date, text, text) from pub
 
 -- 3. 참여 확정 · 확정 취소 · 일정 변경
 --    p_action: 'confirm' | 'unconfirm' | 'change'
---    반환값: { "statuses": [그 시간대의 상태들], "schedule": 바뀐 신청 | null, "deleted": true|false }
+--    반환값: { "statuses": [그 시간대의 상태들], "schedule": 바뀐 신청 | null, "deleted": true|false, "notified": 디스코드로 알렸는지 }
 --            또는 { "error": 'invalid' | 'locked' | 'bad_request' | 'not_participant'
 --                            | 'confirm_not_open'(아직 받기 전) | 'confirm_closed'(확정 마감) | 'already_started' }
 create or replace function public.member_set_slot_status(
@@ -118,7 +128,10 @@ declare
   schedule_row public.raid_schedules;
   kept jsonb;
   deleted boolean := false;
-  previous_status text;
+  notified boolean := false;
+  voter_count integer;
+  full_size integer := public._raid_full_size(p_raid_name);
+  slot_date date;
 begin
   verify_result := public._verify_member_password(nickname_value, p_password, false);
 
@@ -155,7 +168,7 @@ begin
       insert into public.raid_slot_status (week_start, day, time, raid_name, difficulty, mode, nickname, status, updated_at)
       values (p_week_start, p_day, p_time, p_raid_name, p_difficulty, p_mode, nickname_value, 'confirmed', now())
       on conflict (week_start, day, time, raid_name, difficulty, mode, nickname) do update
-      set status = 'confirmed', late_change = false, updated_at = now();
+      set status = 'confirmed', updated_at = now();
     else
       delete from public.raid_slot_status
       where week_start = p_week_start and day = p_day and time = p_time
@@ -166,13 +179,6 @@ begin
     if now() >= times_row.starts_at then
       return jsonb_build_object('error', 'already_started');
     end if;
-
-    -- 확정해 놓고 마감 뒤에 바꾸면 일정 위반으로 남긴다. (신청을 빼면 트리거가 확정 표시를 지우므로 먼저 읽어 둔다)
-    select s.status into previous_status
-    from public.raid_slot_status s
-    where s.week_start = p_week_start and s.day = p_day and s.time = p_time
-      and s.raid_name = p_raid_name and s.difficulty = p_difficulty and s.mode = p_mode
-      and s.nickname = nickname_value;
 
     -- 그 시간대만 신청에서 뺀다. 남은 시간이 없으면 신청 한 건을 지운다.
     -- (빠진 자리는 _after_raid_slot_removed가 대기 승격 알림까지, 확정 표시는 아래 트리거가 지운다)
@@ -205,13 +211,51 @@ begin
       returning * into schedule_row;
     end if;
 
-    insert into public.raid_slot_status (week_start, day, time, raid_name, difficulty, mode, nickname, status, late_change, updated_at)
-    values (
-      p_week_start, p_day, p_time, p_raid_name, p_difficulty, p_mode, nickname_value, 'changed',
-      coalesce(previous_status = 'confirmed' and now() >= times_row.closes_at, false), now()
-    )
+    insert into public.raid_slot_status (week_start, day, time, raid_name, difficulty, mode, nickname, status, updated_at)
+    values (p_week_start, p_day, p_time, p_raid_name, p_difficulty, p_mode, nickname_value, 'changed', now())
     on conflict (week_start, day, time, raid_name, difficulty, mode, nickname) do update
-    set status = 'changed', late_change = excluded.late_change, updated_at = now();
+    set status = 'changed', updated_at = now();
+
+    -- 디스코드 알림: 이 시간대에서 처음 생긴 일정 변경일 때 한 번만. (보낸 뒤에만 기록해, 웹후크를 연결하기 전 변경은 다음에 다시 알린다)
+    if not exists (
+      select 1 from public.raid_slot_change_notices n
+      where n.week_start = p_week_start and n.day = p_day and n.time = p_time
+        and n.raid_name = p_raid_name and n.difficulty = p_difficulty and n.mode = p_mode
+    ) then
+      select count(*) into voter_count
+      from public._raid_slot_voters(p_week_start, p_day, p_time, p_raid_name, p_difficulty, p_mode);
+
+      slot_date := p_week_start + (array_position(array['수', '목', '금', '토', '일', '월', '화'], p_day) - 1);
+
+      notified := public._send_discord(jsonb_build_object(
+        'username', '레이드 캘린더',
+        'embeds', jsonb_build_array(jsonb_build_object(
+          'title', format('🔁 일정 변경 | %s · %s · %s', p_raid_name, p_difficulty, p_mode),
+          'color', 15105570,
+          'description', format(
+            E'📅 %s월 %s일 (%s) %s\n%s님이 다른 시간으로 일정을 바꿨어요.',
+            extract(month from slot_date), extract(day from slot_date), p_day,
+            case when p_time = '00:00' then '24:00' else p_time end,
+            nickname_value
+          ),
+          'fields', jsonb_build_array(jsonb_build_object(
+            'name', '👥 지금 인원',
+            'value', case
+              when voter_count < full_size then format('%s/%s명 · 빈자리 %s · 같이 가실 분은 캘린더에서 신청해 주세요', voter_count, full_size, full_size - voter_count)
+              when voter_count <= full_size * public._raid_max_parties() then format('%s명 (정원 %s명)', voter_count, full_size)
+              else format('%s명 · 대기 %s', voter_count, voter_count - full_size * public._raid_max_parties())
+            end
+          )),
+          'footer', jsonb_build_object('text', '이 시간대의 일정 변경 알림은 한 번만 보내요. 이후 변경은 캘린더에서 확인해 주세요.')
+        ))
+      ));
+
+      if notified then
+        insert into public.raid_slot_change_notices (week_start, day, time, raid_name, difficulty, mode)
+        values (p_week_start, p_day, p_time, p_raid_name, p_difficulty, p_mode)
+        on conflict do nothing;
+      end if;
+    end if;
   end if;
 
   return jsonb_build_object(
@@ -222,7 +266,8 @@ begin
         and s.raid_name = p_raid_name and s.difficulty = p_difficulty and s.mode = p_mode
     ), '[]'::jsonb),
     'schedule', case when schedule_row.id is null then null else to_jsonb(schedule_row) end,
-    'deleted', deleted
+    'deleted', deleted,
+    'notified', notified
   );
 end;
 $$;
@@ -284,10 +329,10 @@ begin
       select * into times_row from public._slot_confirm_times(week_start_value, split_part(added_slot, '|', 1), split_part(added_slot, '|', 2));
 
       if now() >= times_row.closes_at and now() < times_row.starts_at then
-        insert into public.raid_slot_status (week_start, day, time, raid_name, difficulty, mode, nickname, status, late_change, updated_at)
-        values (week_start_value, split_part(added_slot, '|', 1), split_part(added_slot, '|', 2), new.raid_name, new.difficulty, new.mode, new.nickname, 'confirmed', false, now())
+        insert into public.raid_slot_status (week_start, day, time, raid_name, difficulty, mode, nickname, status, updated_at)
+        values (week_start_value, split_part(added_slot, '|', 1), split_part(added_slot, '|', 2), new.raid_name, new.difficulty, new.mode, new.nickname, 'confirmed', now())
         on conflict (week_start, day, time, raid_name, difficulty, mode, nickname) do update
-        set status = 'confirmed', late_change = false, updated_at = now();
+        set status = 'confirmed', updated_at = now();
       end if;
     end loop;
   end if;
@@ -307,71 +352,12 @@ after insert or update or delete on public.raid_schedules
 for each row
 execute procedure public._sync_raid_slot_status();
 
--- 5. 미확정 노쇼: 파티가 출발할 때 그 파티 정원에 있었는데 확정도 안 했고 출발 명단(rally_checkins)에도 없는 사람
---    출발하는 순간(전원 준비 · 이 인원으로 시작)에 남기고, 출발 인원을 고치면 빠진 사람 · 들어온 사람을 반영한다.
---    준비 확인을 취소하면 비운다. 앱의 getNoShows(src/App.jsx)와 같은 기준이어야 한다.
-alter table public.raid_runs add column if not exists no_shows text[] not null default '{}';
-
-create or replace function public._raid_runs_no_shows()
-returns trigger
-language plpgsql
-security definer
-set search_path = public, extensions
-as $$
-declare
-  confirmed_names text[];
-begin
-  if new.rally_called_at is null then
-    new.no_shows := '{}';
-    return new;
-  end if;
-
-  if new.gathered_at is null then
-    return new;
-  end if;
-
-  select coalesce(array_agg(s.nickname), '{}') into confirmed_names
-  from public.raid_slot_status s
-  where s.week_start = new.week_start and s.day = new.day and s.time = new.time
-    and s.raid_name = new.raid_name and s.difficulty = new.difficulty and s.mode = new.mode
-    and s.status = 'confirmed';
-
-  if tg_op = 'INSERT' or old.gathered_at is null then
-    new.no_shows := array(
-      select r.nickname
-      from public._raid_party_roster(new.week_start, new.day, new.time, new.raid_name, new.difficulty, new.mode, new.party) r
-      where not (r.nickname = any(new.rally_checkins)) and not (r.nickname = any(confirmed_names))
-      order by r.nickname
-    );
-  elsif new.rally_checkins is distinct from old.rally_checkins then
-    -- 출발 인원을 고침: 새로 넣은 사람은 빼고, 출발 명단에서 빠진 미확정 신청자는 더한다.
-    new.no_shows := array(
-      select distinct x.nickname
-      from (
-        select unnest(old.no_shows) as nickname
-        union
-        select v.nickname
-        from public._raid_slot_voters(new.week_start, new.day, new.time, new.raid_name, new.difficulty, new.mode) v
-        where v.nickname = any(old.rally_checkins) and not (v.nickname = any(confirmed_names))
-      ) x
-      where not (x.nickname = any(new.rally_checkins))
-      order by x.nickname
-    );
-  end if;
-
-  return new;
-exception when others then
-  raise warning '_raid_runs_no_shows 실패: %', sqlerrm;
-  return new;
-end;
-$$;
-
-revoke execute on function public._raid_runs_no_shows() from public, anon, authenticated;
-
+-- 5. 일정 위반을 없앤다. (2026-12-01)
+--    예전에 만든 노쇼 트리거 · 함수와 위반 기록 열을 지운다. 처음 설치하는 DB에서는 아무 일도 하지 않는다.
+--    앱은 이 열을 읽지 않아도 동작하므로, 앱 배포와 이 파일 실행 중 어느 쪽을 먼저 해도 된다.
 drop trigger if exists raid_runs_no_shows on public.raid_runs;
-create trigger raid_runs_no_shows
-before insert or update on public.raid_runs
-for each row
-execute procedure public._raid_runs_no_shows();
+drop function if exists public._raid_runs_no_shows();
+alter table public.raid_runs drop column if exists no_shows;
+alter table public.raid_slot_status drop column if exists late_change;
 
 notify pgrst, 'reload schema';
