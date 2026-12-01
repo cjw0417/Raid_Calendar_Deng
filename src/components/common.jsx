@@ -31,6 +31,14 @@ export function LeadMark({ value }) {
   )
 }
 
+// 공략 방식 배지 (트라이 · 반숙이상). 같은 레이드 묶음 안에서 줄마다 앞에 붙여 구분한다.
+// 색만으로 알리지 않도록 글자를 줄이지 않고 그대로 적는다.
+export function ModeBadge({ mode }) {
+  const value = mode ?? '트라이'
+
+  return <span className={`mode-badge ${value === '반숙이상' ? 'is-half' : 'is-try'}`}>{value}</span>
+}
+
 // 탭 옆 신청 인원 수. 0명이면 흐리게 보여 준다.
 export function TabCount({ count }) {
   return (

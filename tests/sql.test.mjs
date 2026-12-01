@@ -812,5 +812,108 @@ check('비밀번호가 틀리면 클리어도 거절', (await erClear('원정1',
 check('비밀번호가 틀리면 거절', await adjust('조정캐', 1), { error: 'invalid' })
 check('거절되면 값 그대로', (await rows(`select adjustment from public.raid_entry_adjustments where nickname='조정캐'`))[0].adjustment, 1)
 
+// ---------- 관리자 대신 처리 (supabase_admin.sql) ----------
+// 비밀번호 확인 대역을 걷어 내고 실제 함수(관리자 대신 처리 표시를 읽는 판)로 되돌린 뒤 계정을 만든다.
+await db.exec(read('supabase_member_password.sql'))
+await db.exec(read('supabase_admin.sql'))
+await db.exec(read('supabase_admin.sql'))
+console.log('PASS 관리자 SQL 실행 (2회)')
+await db.exec(`
+  insert into public.member_credentials (nickname, password_hash) values
+    ('관리자', extensions.crypt('1111', extensions.gen_salt('bf'))),
+    ('일반인', extensions.crypt('2222', extensions.gen_salt('bf'))),
+    ('대상', extensions.crypt('3333', extensions.gen_salt('bf')))
+  on conflict (nickname) do update set password_hash = excluded.password_hash, failed_attempts = 0, locked_until = null;
+  insert into public.admin_members (nickname) values ('관리자') on conflict do nothing;
+`)
+const adminAct = async (admin, password, action, params) => (await rows(`select public.admin_act($1,$2,$3,$4::jsonb) r`, [admin, password, action, JSON.stringify(params)]))[0].r
+const adminAccount = async (admin, password, action, nick) => (await rows(`select public.admin_account($1,$2,$3,$4) r`, [admin, password, action, nick]))[0].r
+const HALF_SLOT = { raid_name: '무스펠', difficulty: '보통', mode: '반숙이상' }
+const saveParams = (nick, sel) => ({
+  p_nickname: nick,
+  p_member: { attendance: '참', class_name: '검성', power: '600~700k', lead_ready: 'X' },
+  p_schedule: { nickname: nick, ...HALF_SLOT, days: Object.keys(sel), times: [...new Set(Object.values(sel).flat())], day_time_selection: sel, attendance: '참', class_name: '검성', power: '600~700k', lead_ready: 'X' },
+})
+const halfSchedule = async (nick) => (await rows(`select day_time_selection from public.raid_schedules where nickname=$1 and raid_name='무스펠' and difficulty='보통' and mode='반숙이상'`, [nick]))[0]?.day_time_selection ?? null
+const failedAttempts = async (nick) => (await rows(`select failed_attempts from public.member_credentials where nickname=$1`, [nick]))[0]?.failed_attempts ?? null
+
+check('관리자인지: 목록에 있는 사람만', (await rows(`select public.member_is_admin('관리자') a, public.member_is_admin('일반인') b, public.member_is_admin(' 관리자 ') c`))[0], { a: true, b: false, c: true })
+check('관리자가 아니면 대신 처리 거절', [await adminAct('일반인', '2222', 'member_save_schedule', saveParams('대상', selection(['일', '23:00']))), await halfSchedule('대상')], [{ error: 'not_admin' }, null])
+check('관리자 비밀번호가 틀리면 거절하고 실패 횟수를 셈', [await adminAct('관리자', '9999', 'member_save_schedule', saveParams('대상', selection(['일', '23:00']))), await failedAttempts('관리자'), await halfSchedule('대상')], [{ error: 'invalid' }, 1, null])
+
+let adminResult = await adminAct('관리자', '1111', 'member_save_schedule', saveParams('대상', selection(['일', '23:00'], ['토', '23:00'])))
+check('대신 신청: 대상 이름으로 저장 (관리자 실패 횟수는 0으로)', [adminResult.schedule?.nickname, await halfSchedule('대상'), await failedAttempts('관리자')], ['대상', { 일: ['23:00'], 토: ['23:00'] }, 0])
+adminResult = await adminAct('관리자', '1111', 'member_save_schedule', saveParams('계정없음', selection(['일', '23:00'])))
+check('대신 신청: 앱을 안 쓰는(비밀번호 없는) 사람도', [adminResult.schedule?.nickname, await halfSchedule('계정없음')], ['계정없음', { 일: ['23:00'] }])
+check('대신 처리가 끝나면 표시가 꺼져 본인 비밀번호 확인은 그대로', [
+  (await rows(`select coalesce(current_setting('raid.admin_actor', true), '') v`))[0].v,
+  (await rows(`select public.member_save_schedule('대상','틀린비번',$1::jsonb,$2::jsonb) r`, [JSON.stringify(saveParams('대상', {}).p_member), JSON.stringify(saveParams('대상', selection(['월', '23:00'])).p_schedule)]))[0].r,
+  await halfSchedule('대상'),
+], ['', { error: 'invalid' }, { 일: ['23:00'], 토: ['23:00'] }])
+check('대신 처리도 같은 규칙: 같은 계정(본캐 · 부캐)의 같은 레이드 같은 시간은 막음', await (async () => {
+  await db.exec(`insert into public.member_alts (alt_nickname, owner_nickname) values ('대상부캐', '대상') on conflict do nothing`)
+  return (await adminAct('관리자', '1111', 'member_save_schedule', saveParams('대상부캐', selection(['일', '23:00'])))).error
+})(), 'time_conflict')
+adminResult = await adminAct('관리자', '1111', 'member_save_schedule', saveParams('대상', selection(['토', '23:00'], ['월', '22:00'])))
+check('옮기기: 일 23:00 → 월 22:00', await halfSchedule('대상'), { 월: ['22:00'], 토: ['23:00'] })
+
+// 참여 확정 · 일정 변경: 확정 시간 규칙은 그 사람이 누를 때와 같다.
+const slotParams = (nick, action, day = '토', time = '23:00') => ({ p_nickname: nick, p_week_start: weekStart, p_day: day, p_time: time, p_raid_name: '무스펠', p_difficulty: '보통', p_mode: '반숙이상', p_action: action })
+const halfStatusOf = async (nick, day = '토', time = '23:00') => (await rows(
+  `select status from public.raid_slot_status where week_start=$1::date and day=$2 and time=$3 and raid_name='무스펠' and difficulty='보통' and mode='반숙이상' and nickname=$4`, [weekStart, day, time, nick],
+))[0]?.status ?? null
+await setConfirmWindow('-1 hour', '3 hours', '7 hours')
+check('대신 참여 확정', [(await adminAct('관리자', '1111', 'member_set_slot_status', slotParams('대상', 'confirm'))).error ?? null, await halfStatusOf('대상')], [null, 'confirmed'])
+check('대신 확정 취소', [(await adminAct('관리자', '1111', 'member_set_slot_status', slotParams('대상', 'unconfirm'))).error ?? null, await halfStatusOf('대상')], [null, null])
+await setConfirmWindow('-10 hours', '-1 hour', '3 hours')
+check('마감 뒤에는 관리자도 확정 불가 (같은 규칙)', (await adminAct('관리자', '1111', 'member_set_slot_status', slotParams('대상', 'confirm'))).error, 'confirm_closed')
+check('대신 일정 변경: 그 시간만 빠지고 일정 변경 줄에 남음', [(await adminAct('관리자', '1111', 'member_set_slot_status', slotParams('대상', 'change'))).error ?? null, await halfStatusOf('대상'), await halfSchedule('대상')], [null, 'changed', { 월: ['22:00'] }])
+
+check('준비 확인은 대신 준비 완료 · 취소만 (호출 · 출발은 안 됨)', [
+  await adminAct('관리자', '1111', 'member_raid_rally', { ...slotParams('대상', 'call', '월', '22:00') }),
+  await adminAct('관리자', '1111', 'member_raid_rally', { ...slotParams('대상', 'start', '월', '22:00') }),
+], [{ error: 'bad_request' }, { error: 'bad_request' }])
+check('목록에 없는 함수는 거절', [
+  await adminAct('관리자', '1111', 'member_link_alt', { p_nickname: '대상', p_alt_nickname: '아무개' }),
+  await adminAct('관리자', '1111', 'member_save_schedule', { p_nickname: ' ' }),
+], [{ error: 'bad_request' }, { error: 'bad_request' }])
+
+adminResult = await adminAct('관리자', '1111', 'member_adjust_raid_entries', { p_nickname: '대상', p_raid_name: '에라쿠스 유적', p_delta: 1 })
+check('대신 횟수 조정', [adminResult.error ?? null, (await rows(`select adjustment from public.raid_entry_adjustments where nickname='대상' and raid_name='에라쿠스 유적'`))[0]?.adjustment], [null, 1])
+check('대신 신청 한 건 빼기', [(await adminAct('관리자', '1111', 'member_delete_schedule', { p_nickname: '계정없음', ...Object.fromEntries(Object.entries(HALF_SLOT).map(([key, value]) => [`p_${key}`, value])) })).ok, await halfSchedule('계정없음')], [true, null])
+check('대신 이번 주 신청 모두 빼기', [(await adminAct('관리자', '1111', 'member_delete_all_schedules', { p_nickname: '대상' })).ok, (await rows(`select count(*)::int c from public.raid_schedules where nickname='대상'`))[0].c], [true, 0])
+
+// 계정 정리
+await db.exec(`update public.member_credentials set failed_attempts = 3, locked_until = now() + interval '5 minutes' where nickname = '일반인'`)
+check('관리자가 아니면 계정 정리 거절', await adminAccount('일반인', '2222', 'unlock', '일반인'), 'not_admin')
+check('잠금 풀기', [await adminAccount('관리자', '1111', 'unlock', '일반인'), (await rows(`select failed_attempts, locked_until from public.member_credentials where nickname='일반인'`))[0]], ['ok', { failed_attempts: 0, locked_until: null }])
+check('풀린 뒤에는 본인 비밀번호로 로그인', (await rows(`select public.member_login('일반인','2222') r`))[0].r, 'ok')
+check('비밀번호 초기화: 비밀번호 · 찾기 답을 지움 (부캐로 고르면 본캐 계정)', [await adminAccount('관리자', '1111', 'reset_password', '대상부캐'), (await rows(`select count(*)::int c from public.member_credentials where nickname='대상'`))[0].c], ['ok', 0])
+check('초기화한 계정은 다시 초기화할 것이 없음', await adminAccount('관리자', '1111', 'reset_password', '대상'), 'no_password')
+check('부캐 연결 끊기', [await adminAccount('관리자', '1111', 'unlink_alt', '대상부캐'), (await rows(`select count(*)::int c from public.member_alts where alt_nickname='대상부캐'`))[0].c, await adminAccount('관리자', '1111', 'unlink_alt', '대상부캐')], ['ok', 0, 'not_alt'])
+check('모르는 계정 정리는 거절', await adminAccount('관리자', '1111', 'delete_member', '대상'), 'bad_request')
+check('관리자가 한 일은 기록에 남음', (await rows(`select count(*)::int c from public.admin_action_log where admin_nickname='관리자'`))[0].c > 10, true)
+check('파일을 실행하면 조댕이 관리자', (await rows(`select public.member_is_admin('조댕') a`))[0].a, true)
+await db.exec(`insert into public.admin_action_log (admin_nickname, target_nickname, action, created_at) values ('관리자', '지난주', 'member_delete_all_schedules', now() - interval '30 days')`)
+const recentActions = async (admin, password) => (await rows(`select public.admin_recent_actions($1,$2) r`, [admin, password]))[0].r
+const recent = (await recentActions('관리자', '1111')).actions
+check('이번 주 관리 기록: 최근 순, 이번 주 것만 (지난주 기록은 안 보임)', [
+  recent.length > 10,
+  recent[0].action,
+  recent[0].target_nickname,
+  recent.every((item, index) => index === 0 || recent[index - 1].id > item.id),
+  recent.some((item) => item.target_nickname === '지난주'),
+], [true, 'account:delete_member', '대상', true, false])
+check('이번 주 관리 기록: 관리자가 아니거나 비밀번호가 틀리면 못 봄', [await recentActions('일반인', '2222'), await recentActions('관리자', '0000')], [{ error: 'not_admin' }, { error: 'invalid' }])
+check('대신 처리 함수는 누구나 부르되, 관리자 확인 · 목록 · 기록은 못 봄', (await rows(`
+  select has_function_privilege('anon','public.admin_act(text,text,text,jsonb)','execute') a,
+         has_function_privilege('anon','public.admin_account(text,text,text,text)','execute') b,
+         has_function_privilege('anon','public.member_is_admin(text)','execute') c,
+         has_function_privilege('anon','public._verify_admin(text,text)','execute') d,
+         has_table_privilege('anon','public.admin_members','select') e,
+         has_table_privilege('anon','public.admin_action_log','select') f,
+         has_function_privilege('anon','public.admin_recent_actions(text,text)','execute') g
+`))[0], { a: true, b: true, c: true, d: false, e: false, f: false, g: true })
+
 console.log(failures ? `\n실패 ${failures}건` : '\n모두 통과')
 process.exit(failures ? 1 : 0)

@@ -2,6 +2,7 @@
 // 화면이나 버튼 이름을 바꾸면 이 파일의 그림과 설명도 함께 고친다.
 import { useEffect, useRef, useState } from 'react'
 import { getClassIconPath } from '../../lib/schedule'
+import { ModeBadge } from '../../components/common'
 import './usage-guide.css'
 
 // 그림 위의 번호표
@@ -148,14 +149,14 @@ const CHAPTERS = [
           <div className="ug-row"><strong>12/5 (토)</strong><span className="ug-btn"><Pin n={5} />내 레이드만</span></div>
         </div>
         <div className="ug-card">
-          <span className="ug-caption">무스펠 보통 · 트라이</span>
+          <span className="ug-caption">무스펠 보통</span>
           <div className="ug-line">
             <Pin n={3} />
-            <span><strong>21:00</strong> <span className="ug-ok">9/10</span> ▾</span>
+            <span><ModeBadge mode="트라이" /> <strong>21:00</strong> <span className="ug-ok">9/10</span> ▾</span>
             <span className="ug-chip is-me">내 시간</span>
           </div>
           <div className="ug-line">
-            <span><strong>22:00</strong> 4/10 · <span className="ug-muted">리더 없음</span></span>
+            <span><ModeBadge mode="반숙이상" /> <strong>22:00</strong> 4/10 · <span className="ug-muted">리더 없음</span></span>
             <span className="ug-btn is-join"><Pin n={4} />+ 참여</span>
           </div>
         </div>
@@ -164,7 +165,7 @@ const CHAPTERS = [
     steps: [
       ['추천 시간', '사람이 많이 모인 시간 세 곳이에요. 정원이 차고 리딩 가능한 사람이 있으면 출발 가능으로 나와요. 누르면 그 시간으로 이동해요.'],
       ['요일', '보고 싶은 요일을 눌러요. 지난 요일은 접혀 있어요.'],
-      ['시간 줄', '시간과 인원이 보여요. 누르면 펼쳐져서 누가 신청했는지, 누가 리딩 가능한지 보여요.'],
+      ['시간 줄', '같은 레이드 · 난이도끼리 묶여 있고, 줄 앞에 트라이 · 반숙이상이 적혀 있어요. 시간과 인원이 보이고, 누르면 펼쳐져서 누가 신청했는지, 누가 리딩 가능한지 보여요.'],
       ['+ 참여', '누르면 그 시간에 바로 신청돼요. 잘못 눌렀으면 곧바로 뜨는 알림에서 취소를 눌러요.'],
       ['내 레이드만', '내가 신청한 시간만 골라서 봐요.'],
     ],
@@ -377,6 +378,7 @@ const FAQ = [
   ['저장했는데 파티 표에 안 보여요.', '저장하기를 눌렀는지, 파티 탭에서 같은 레이드 · 난이도 · 공략 방식을 골랐는지 확인해 주세요.'],
   ['지난주와 똑같이 신청하고 싶어요.', '수요일 리셋 뒤 신청 탭 위쪽에 지난 신청 불러오기가 떠요. 다시 등록할 신청을 골라 불러오면 돼요.'],
   ['앱처럼 쓰고 싶어요.', '휴대폰 브라우저 메뉴의 홈 화면에 추가를 누르면 아이콘이 생기고 앱처럼 열려요.'],
+  ['직접 누르기 어려워요. 비밀번호와 찾기 답도 다 잊었어요.', '관리자(조댕)에게 부탁하면 대신 신청 · 빼기 · 옮기기, 참여 확정 · 일정 변경 · 준비 완료, 비밀번호 초기화를 해 줘요. 직접 누른 것과 똑같이 처리돼요.'],
 ]
 
 export default function UsageGuide({ onClose }) {

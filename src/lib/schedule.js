@@ -541,6 +541,32 @@ export const RALLY_SUCCESS_MESSAGES = {
 
 export const modeOptions = ['트라이', '반숙이상']
 
+// 요일별 현황에서 같은 레이드 · 난이도끼리 한 묶음으로 모은다. (2026-12-01 사용자 결정: 레이드로 묶고 줄마다 공략 방식)
+// items: { raidName, difficulty, mode, ... } 목록. 묶음은 처음 나온 순서대로,
+// 묶음 안은 공략 방식(트라이 → 반숙이상) 순서이고 같은 방식끼리는 받은 순서를 그대로 지킨다.
+export function bundleByRaid(items) {
+  const modeOrder = (mode) => {
+    const index = modeOptions.indexOf(mode ?? '트라이')
+    return index < 0 ? modeOptions.length : index
+  }
+  const bundles = new Map()
+
+  items.forEach((item) => {
+    const key = `${item.raidName} ${item.difficulty}`
+
+    if (!bundles.has(key)) {
+      bundles.set(key, { key, raidName: item.raidName, difficulty: item.difficulty, items: [] })
+    }
+
+    bundles.get(key).items.push(item)
+  })
+
+  return [...bundles.values()].map((bundle) => ({
+    ...bundle,
+    items: [...bundle.items].sort((a, b) => modeOrder(a.mode) - modeOrder(b.mode)),
+  }))
+}
+
 export const raidTabOptions = [
   { id: 'muspel-normal', label: '무스펠 보통', raid: '무스펠', difficulty: '보통' },
   { id: 'muspel-hard', label: '무스펠 어려움', raid: '무스펠', difficulty: '어려움' },

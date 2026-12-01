@@ -21,6 +21,10 @@ import {
   saveSlotLayout,
   setSlotStatus,
   unlinkMemberAlt,
+  adminCredential,
+  checkIsAdmin,
+  adminAccountAction,
+  fetchAdminActions,
 } from './lib/memberApi'
 import {
   MobileTabIcon,
@@ -29,6 +33,7 @@ import {
   LiveClock,
   ResetCountdown,
   MemberTooltip,
+  ModeBadge,
   useIsMobile,
 } from './components/common'
 import {
@@ -79,6 +84,7 @@ import {
   ONLY_MINE_STORAGE_KEY,
   RALLY_SUCCESS_MESSAGES,
   modeOptions,
+  bundleByRaid,
   raidTabOptions,
   raidDifficultyAvailability,
   MOBILE_GUIDE_STORAGE_KEY,
@@ -153,6 +159,7 @@ import {
   writeSidePanel,
 } from './lib/schedule'
 import UsageGuide from './features/guide/UsageGuide'
+import AdminPanel from './features/admin/AdminPanel'
 import './App.css'
 import './features/layout/pc-layout.css'
 import './features/layout/theme.css'
@@ -221,6 +228,10 @@ function App() {
   const [powerError, setPowerError] = useState(false)
   // 로그인한 사람의 비밀번호. 저장·삭제할 때 DB가 다시 확인하므로 메모리에만 들고 있는다.
   const [sessionPassword, setSessionPassword] = useState('')
+  // 관리자인지 (관리자 목록은 supabase_admin.sql). 관리자에게만 '관리자' 버튼을 보여 준다.
+  const [isAdmin, setIsAdmin] = useState(false)
+  // 관리자 화면(대신 처리)을 열었는지
+  const [adminPanelOpen, setAdminPanelOpen] = useState(false)
   // 본캐에 연결된 부캐 목록: [{ altNickname, ownerNickname }] (누구나 읽을 수 있어 캘린더에 "OO의 부캐"로도 쓴다)
   const [memberAlts, setMemberAlts] = useState([])
   // 신청 폼에서 고른 캐릭터. ''이면 로그인한 본캐.
@@ -880,6 +891,35 @@ function App() {
     () => (loggedInNickname ? [loggedInNickname, ...myAltNicknames] : [currentNickname]),
     [loggedInNickname, myAltNicknames, currentNickname],
   )
+
+  // 로그인한 사람이 관리자인지 확인한다. (로그아웃하면 끈다)
+  useEffect(() => {
+    let isCancelled = false
+
+    if (!loggedInNickname) {
+      setIsAdmin(false)
+      setAdminPanelOpen(false)
+      return undefined
+    }
+
+    checkIsAdmin(loggedInNickname.trim()).then((result) => {
+      if (!isCancelled) {
+        setIsAdmin(result)
+      }
+    })
+
+    return () => {
+      isCancelled = true
+    }
+  }, [loggedInNickname])
+
+  // 쓰기 요청의 비밀번호 자리. 내 캐릭터(본캐 + 부캐)는 내 비밀번호로,
+  // 관리자가 다른 사람 이름으로 쓸 때(관리자 화면의 대신 처리)는 관리자 증명으로 보낸다. (DB의 admin_act가 다시 확인한다)
+  const getWriteCredential = (nickname) => (
+    isAdmin && nickname && !myCharacters.includes(nickname)
+      ? adminCredential(loggedInNickname.trim(), sessionPassword)
+      : sessionPassword
+  )
   const selectedRaidLabel = profile.raidFocus ? getRaidLabel(profile.raidFocus) : ''
   const currentScheduleTarget = {
     raidName: selectedRaidLabel,
@@ -1476,16 +1516,18 @@ function App() {
 
   // 폼의 캐릭터가 고른 레이드의 쓴 횟수를 직접 1회 더하거나(delta 1) 뺀다(delta -1).
   // 레기온 밖에서 쓴 횟수는 +, 클리어로 셌지만 실제로 안 들어갔으면 −.
-  const adjustEntryCount = async (delta) => {
-    const nickname = currentNickname
-    const raidName = selectedRaidLabel
+  const adjustEntryCount = (delta) => adjustEntriesOf(currentNickname, selectedRaidLabel, delta)
 
-    if (!nickname || !currentEntryUsage || isAdjustingEntries) {
+  // 한 캐릭터의 횟수 제한 레이드 쓴 횟수를 조정한다. (관리자 화면의 대신 처리도 이것을 쓴다)
+  const adjustEntriesOf = async (nickname, raidName, delta) => {
+    const usage = getEntryUsage(raidName, nickname)
+
+    if (!nickname || !usage || isAdjustingEntries) {
       return
     }
 
     // 이번에 0회가 되면 아직 시작하지 않은 신청 시간이 일정표에서 빠지므로 한 번 확인한다.
-    const willExhaust = delta > 0 && currentEntryUsage.left === 1
+    const willExhaust = delta > 0 && usage.left === 1
     const pendingDropCount = willExhaust
       ? dropExhaustedSlots(raidSchedules, { raidName, nickname, weekStartTime }).removed
       : 0
@@ -1503,7 +1545,7 @@ function App() {
       let result
 
       try {
-        result = await adjustRaidEntries(nickname, sessionPassword, raidName, delta)
+        result = await adjustRaidEntries(nickname, getWriteCredential(nickname), raidName, delta)
       } catch (error) {
         showToast(`횟수를 바꾸지 못했어요. (${error.message})`, 'error', 'entry-adjust')
         return
@@ -1520,7 +1562,7 @@ function App() {
       // DB가 실제로 뺐을 때만 화면에서도 뺀다. (SQL을 다시 실행하기 전이면 dropped가 없다)
       dropped = Number(result?.dropped) > 0
     } else {
-      next = { weekStart: weekStartKey, nickname, raidName, adjustment: currentEntryUsage.adjustment + delta }
+      next = { weekStart: weekStartKey, nickname, raidName, adjustment: usage.adjustment + delta }
     }
 
     setEntryAdjustments((prev) => upsertEntryAdjustment(prev, next))
@@ -1933,6 +1975,8 @@ function App() {
       setPreOpenConfirm(null)
     } else if (usageGuideOpen) {
       setUsageGuideOpen(false)
+    } else if (adminPanelOpen) {
+      setAdminPanelOpen(false)
     } else if (guideOpen) {
       closeGuide()
     } else if (memberDetail) {
@@ -1970,7 +2014,7 @@ function App() {
 
   // 모바일 뒤로 가기: 팝업이 열려 있으면 닫고, 아니면 이전 탭으로 돌아간다. 처음 탭에서 누르면 그때 앱을 벗어난다.
   const openPopupCount = [
-    upcomingRaidNotice, preOpenConfirm, usageGuideOpen, guideOpen, memberDetail, pendingRunStatus, clearAllConfirmOpen, restoreConfirmOpen, altManagerOpen, passwordChangeOpen, mobileMenuOpen,
+    upcomingRaidNotice, preOpenConfirm, usageGuideOpen, adminPanelOpen, guideOpen, memberDetail, pendingRunStatus, clearAllConfirmOpen, restoreConfirmOpen, altManagerOpen, passwordChangeOpen, mobileMenuOpen,
   ].filter(Boolean).length
 
   useEffect(() => {
@@ -2447,7 +2491,7 @@ function App() {
       try {
         result = await saveMemberSchedule(
           nickname,
-          sessionPassword,
+          getWriteCredential(nickname),
           {
             attendance: info.attendance,
             class_name: info.className,
@@ -2888,18 +2932,22 @@ function App() {
     }
   }
 
-  const clearCurrentSchedule = async () => {
-    const trimmedNickname = currentNickname
+  const clearCurrentSchedule = () => clearSchedulesOf(currentNickname)
 
+  // 한 캐릭터의 신청을 모두 지운다. (관리자 화면의 '이번 주 신청 모두 빼기'도 이것을 쓴다)
+  const clearSchedulesOf = async (trimmedNickname) => {
     if (!trimmedNickname) {
       return
     }
 
-    if (supabase && !(await runRemoteDelete(() => deleteAllMemberSchedules(trimmedNickname, sessionPassword)))) {
+    if (supabase && !(await runRemoteDelete(() => deleteAllMemberSchedules(trimmedNickname, getWriteCredential(trimmedNickname))))) {
       return
     }
 
-    setDayTimeDrafts({})
+    // 폼에서 고치던 선택은 지금 고른 캐릭터의 것이다.
+    if (trimmedNickname === currentNickname) {
+      setDayTimeDrafts({})
+    }
     setMembers((prevMembers) => prevMembers.filter((member) => member.nickname !== trimmedNickname))
     setRaidSchedules((prevSchedules) => prevSchedules.filter((entry) => entry.nickname !== trimmedNickname))
 
@@ -2920,7 +2968,7 @@ function App() {
 
     const clearedSelection = { days: [], times: [], dayTimeSelection: buildEmptyDayTimeSelection() }
 
-    if (supabase && !(await runRemoteDelete(() => deleteMemberSchedule(trimmedNickname, sessionPassword, target)))) {
+    if (supabase && !(await runRemoteDelete(() => deleteMemberSchedule(trimmedNickname, getWriteCredential(trimmedNickname), target)))) {
       return
     }
 
@@ -2978,7 +3026,7 @@ function App() {
       try {
         result = await saveMemberSchedule(
           trimmedNickname,
-          sessionPassword,
+          getWriteCredential(trimmedNickname),
           {
             attendance: savedMember.attendance,
             class_name: savedMember.className,
@@ -3274,9 +3322,10 @@ function App() {
 
   // 참여 확정('confirm') · 확정 취소('unconfirm') · 일정 변경('change')을 내 캐릭터(그 시간대에 신청한 캐릭터)로 저장한다.
   // 일정 변경은 그 시간대만 신청에서 빼고 '일정 변경' 줄에 이름을 남긴다. 알림의 되돌리기로 다시 넣을 수 있다.
-  const applySlotStatus = async (slot, action) => {
+  // actorNickname: 관리자 화면에서 다른 사람 대신 누를 때 그 사람. 없으면 그 시간대에 신청한 내 캐릭터.
+  const applySlotStatus = async (slot, action, actorNickname = '') => {
     const run = { ...slot, weekStart: weekStartKey }
-    const nickname = loggedInNickname ? getMySlotNickname(run) : ''
+    const nickname = actorNickname || (loggedInNickname ? getMySlotNickname(run) : '')
     const entry = raidSchedules.find((item) => (
       item.nickname === nickname && item.attendance === '참'
       && item.raidName === run.raidName && item.difficulty === run.difficulty && item.mode === run.mode
@@ -3310,7 +3359,7 @@ function App() {
       setIsSaving(true)
 
       try {
-        result = await setSlotStatus(nickname, sessionPassword, run, action)
+        result = await setSlotStatus(nickname, getWriteCredential(nickname), run, action)
       } catch (error) {
         showToast(`저장하지 못했어요. (${error.message})`, 'error', 'slot-status')
         return
@@ -3669,8 +3718,9 @@ function App() {
 
   // 준비 호출 / 체크 / 체크 취소 / 호출 취소. slotVoterNicknames는 로컬 모드에서 모두 모였는지 볼 때 쓴다.
   // members: 'start' · 'members'에서 고른 출발 인원
-  const applyRaidRally = async (run, action, slotVoterNicknames, members = null) => {
-    const nickname = loggedInNickname ? getMySlotNickname(run) : ''
+  // actorNickname: 관리자 화면에서 다른 사람 대신 준비 완료 · 준비 취소를 누를 때 그 사람.
+  const applyRaidRally = async (run, action, slotVoterNicknames, members = null, actorNickname = '') => {
+    const nickname = actorNickname || (loggedInNickname ? getMySlotNickname(run) : '')
 
     if (!nickname) {
       showToast('로그인한 뒤에 준비를 표시할 수 있어요.', 'error')
@@ -3685,7 +3735,7 @@ function App() {
       let result
 
       try {
-        result = await setRaidRally(nickname, sessionPassword, run, action, members)
+        result = await setRaidRally(nickname, getWriteCredential(nickname), run, action, members)
       } catch (error) {
         showToast(`준비 상태를 저장하지 못했어요. (${error.message})`, 'error')
         return
@@ -4128,7 +4178,8 @@ function App() {
   }
 
   // '내 다음 레이드' 카드에 보여 줄 시간대 정보 (인원 · 리딩 · 준비 확인 상태)
-  const myUpcomingSlotDetails = myUpcomingSlots.map((slot) => {
+  // slot.nickname 한 사람 기준이라 관리자 화면에서 고른 사람의 시간대에도 같이 쓴다.
+  const getSlotDetail = (slot) => {
     const people = memberByRaidDateTime.get(`${slot.day}-${slot.time}`)?.[`${slot.raidName} ${slot.difficulty} ${slot.mode}`] ?? []
     const fullSize = getRaidFullSize(slot.raidName)
     // 내가 든 파티(1 | 2)의 기록을 본다. 대기면 1파티 기록을 보여 준다. (직접 배치를 반영)
@@ -4169,7 +4220,212 @@ function App() {
       partyLabel: myParty === 0 ? `대기 ${waitingIndex + 1}번` : [groupLabel, abLabel].filter(Boolean).join(' '),
       canCallRally: slot.startTime - currentTime.getTime() <= RALLY_OPEN_BEFORE_MS,
     }
-  })
+  }
+  const myUpcomingSlotDetails = myUpcomingSlots.map(getSlotDetail)
+
+  // ---------- 관리자 화면: 다른 레기온원 대신 처리 (2026-12-02 사용자 결정: 따로 관리자 화면) ----------
+  // 대신 처리는 그 사람이 직접 누를 때와 같은 함수 · 규칙을 쓰고, 비밀번호 자리만 관리자 증명으로 바뀐다. (getWriteCredential)
+  // 고를 수 있는 사람: 이번 주에 신청한 사람 · 캐릭터를 저장한 사람 · 부캐. 이번 주 신청이 있는 사람이 먼저.
+  const getAdminPeople = () => {
+    const signedUp = new Set(raidSchedules
+      .filter((entry) => entry.attendance === '참' && hasActiveScheduleSelection(entry))
+      .map((entry) => entry.nickname))
+    const names = [...new Set([
+      ...signedUp,
+      ...storedMembers.map((member) => member.nickname),
+      ...memberAlts.flatMap(({ altNickname, ownerNickname }) => [altNickname, ownerNickname]),
+    ].map((name) => String(name ?? '').trim()).filter(Boolean))]
+
+    return names
+      .map((nickname) => ({ nickname, ownerNickname: altOwnerByNickname.get(nickname) ?? '', hasSignup: signedUp.has(nickname) }))
+      .sort((a, b) => Number(b.hasSignup) - Number(a.hasSignup) || a.nickname.localeCompare(b.nickname))
+  }
+
+  // 고른 사람의 정보: 캐릭터 정보 · 아직 끝나지 않은 이번 주 신청 시간(가까운 순, 파티 · 확정 · 준비 상태) · 횟수 · 부캐
+  const getAdminPerson = (nickname) => {
+    const nowTime = currentTime.getTime()
+    const entries = raidSchedules.filter((entry) => entry.nickname === nickname && entry.attendance === '참' && hasActiveScheduleSelection(entry))
+    const slots = entries
+      .flatMap((entry) => getDayTimePairs(entry.dayTimeSelection).map(([day, time]) => ({
+        nickname,
+        raidName: entry.raidName,
+        difficulty: entry.difficulty,
+        mode: entry.mode,
+        day,
+        time,
+        startTime: getSlotStartDate(weekDates, day, time).getTime(),
+        entry,
+      })))
+      .filter((slot) => slot.startTime + RAID_ONGOING_MS > nowTime)
+      .sort((a, b) => a.startTime - b.startTime || compareSchedules(a, b))
+      .map((slot) => {
+        const detail = getSlotDetail(slot)
+
+        return {
+          ...detail,
+          entry: slot.entry,
+          confirmPhase: getSlotConfirmPhase(detail.run),
+          status: getMemberSlotStatus(detail.run, nickname),
+          hasStarted: slot.startTime <= nowTime,
+        }
+      })
+    const character = storedMembers.find((member) => member.nickname === nickname && member.className) ?? entries[0] ?? null
+
+    return {
+      nickname,
+      ownerNickname: altOwnerByNickname.get(nickname) ?? '',
+      altNicknames: memberAlts.filter((alt) => alt.ownerNickname === nickname).map((alt) => alt.altNickname),
+      character: character ? { className: character.className, power: character.power, leadReady: normalizeLeadReady(character.leadReady) } : null,
+      slots,
+      usages: raidOptions
+        .filter((raid) => getRaidWeeklyLimit(raid.label) > 0)
+        .map((raid) => ({ raidName: raid.label, ...getEntryUsage(raid.label, nickname) })),
+    }
+  }
+
+  // 대신 신청 · 옮기기 전에 확인할 것 (폼 · 참여 버튼과 같은 기준). 문제가 없으면 ''.
+  const getAdminSignupProblem = (nickname, info, raidName, day, time) => {
+    if (isSlotClosedFor(raidName, day, time)) {
+      return `${day}요일 ${formatTimeLabel(time)}은 이미 지났거나 아직 받지 않는 시간이에요.`
+    }
+
+    if (isBelowRaidMinPower(raidName, info.power)) {
+      return getMinPowerMessage(raidName, info.power)
+    }
+
+    if (getEntriesLeft(raidName, nickname) === 0) {
+      return `${nickname}은 이번 주 ${raidName} 횟수(${getRaidWeeklyLimit(raidName)}회)를 다 써서 새로 신청할 수 없어요.`
+    }
+
+    return ''
+  }
+
+  const adminActions = {
+    // 신청에서 한 시간만 빼기 · 한 레이드 신청 통째로 빼기 (알림의 되돌리기로 되돌릴 수 있다)
+    removeSlot: (slot) => deleteWithUndo({ entry: slot.entry, day: slot.day, time: slot.time }, slot.nickname),
+    removeAll: async (nickname) => {
+      await clearSchedulesOf(nickname)
+    },
+    // 한 시간을 다른 요일 · 시간으로 옮긴다. (옮긴 시간은 그때 새로 신청한 것으로 줄을 선다)
+    moveSlot: async (slot, day, time) => {
+      const entry = slot.entry
+      const info = { attendance: '참', className: entry.className, power: entry.power, leadReady: entry.leadReady }
+      const selection = normalizeDayTimeSelection(entry.dayTimeSelection)
+
+      if (selection[day].includes(time)) {
+        showToast(`${slot.nickname}은 이미 ${day}요일 ${formatTimeLabel(time)}에 신청돼 있어요.`, 'error', 'admin')
+        return false
+      }
+
+      const problem = getAdminSignupProblem(slot.nickname, info, entry.raidName, day, time)
+
+      if (problem) {
+        showToast(problem, 'error', 'admin')
+        return false
+      }
+
+      selection[slot.day] = selection[slot.day].filter((value) => value !== slot.time)
+      selection[day] = [...selection[day], time]
+      setIsSaving(true)
+
+      try {
+        if (!(await persistSchedule(slot.nickname, info, entry, selection))) {
+          return false
+        }
+      } finally {
+        setIsSaving(false)
+      }
+
+      // 되돌리기: 옮기기 전 시간으로 다시 저장한다. (1분 안이면 신청 순서도 그대로 돌아간다)
+      const undoMove = async () => {
+        if (await persistSchedule(slot.nickname, info, entry, entry.dayTimeSelection, entry.slotSignedAt)) {
+          showToast('옮기기를 되돌렸어요.', 'success', 'admin')
+        }
+      }
+
+      showToast(
+        `${slot.nickname} · ${entry.raidName} ${entry.difficulty} ${entry.mode}: ${slot.day}요일 ${formatTimeLabel(slot.time)} → ${day}요일 ${formatTimeLabel(time)}로 옮겼어요.`,
+        'success',
+        'admin',
+        { label: '되돌리기', onClick: undoMove },
+      )
+      return true
+    },
+    // 그 사람 이름으로 한 시간 신청한다. (그 레이드 신청이 있으면 시간을 더한다)
+    addSignup: async (nickname, info, target, day, time) => {
+      const existing = raidSchedules.find((entry) => entry.nickname === nickname && getScheduleKey(entry) === getScheduleKey(target))
+      const selection = normalizeDayTimeSelection(existing?.attendance === '참' ? existing.dayTimeSelection : null)
+
+      if (selection[day].includes(time)) {
+        showToast(`${nickname}은 이미 ${day}요일 ${formatTimeLabel(time)}에 신청돼 있어요.`, 'error', 'admin')
+        return false
+      }
+
+      const problem = getAdminSignupProblem(nickname, info, target.raidName, day, time)
+
+      if (problem) {
+        showToast(problem, 'error', 'admin')
+        return false
+      }
+
+      selection[day] = [...selection[day], time]
+      setIsSaving(true)
+
+      try {
+        if (!(await persistSchedule(nickname, { attendance: '참', ...info }, target, selection))) {
+          return false
+        }
+      } finally {
+        setIsSaving(false)
+      }
+
+      // 취소: 방금 넣은 시간만 다시 뺀다. ('+ 참여'의 취소와 같다)
+      const undoAdd = async () => {
+        const joinedEntry = { ...target, ...info, attendance: '참', nickname, dayTimeSelection: selection }
+
+        if (await deleteScheduleSlot({ entry: joinedEntry, day, time }, nickname)) {
+          showToast('대신 신청을 취소했어요.', 'success', 'admin')
+        }
+      }
+
+      showToast(
+        `${nickname} 대신 ${target.raidName} ${target.difficulty} ${target.mode} ${day}요일 ${formatTimeLabel(time)} 신청했어요.`,
+        'success',
+        'admin',
+        { label: '취소', onClick: undoAdd },
+      )
+      return true
+    },
+    setStatus: (slot, action) => applySlotStatus(slot.run, action, slot.nickname),
+    setReady: (slot, action) => applyRaidRally(slot.run, action, slot.voterNicknames, null, slot.nickname),
+    adjustEntries: (nickname, raidName, delta) => adjustEntriesOf(nickname, raidName, delta),
+    // 계정 정리: 'reset_password' | 'unlock' | 'unlink_alt'
+    account: async (action, nickname) => {
+      let result
+
+      try {
+        result = await adminAccountAction(loggedInNickname.trim(), sessionPassword, action, nickname)
+      } catch (error) {
+        showToast(`처리하지 못했어요. (${error.message})`, 'error', 'admin')
+        return
+      }
+
+      if (result !== 'ok') {
+        showToast(describeAuthResult(result), 'error', 'admin')
+        return
+      }
+
+      if (action === 'unlink_alt') {
+        reloadMemberAlts()
+      }
+
+      showToast({
+        reset_password: `${nickname}의 비밀번호를 초기화했어요. 초기 비밀번호로 로그인해 새로 정하면 돼요.`,
+        unlock: `${nickname}의 잠금을 풀었어요.`,
+        unlink_alt: `${nickname}을 본캐에서 떼어 냈어요.`,
+      }[action], 'success', 'admin')
+    },
+  }
   // '내 레이드만 보기'를 켜면 내 캐릭터(본캐 + 부캐)가 투표한 시간대만 남긴다.
   const visibleDayRaidSummary = showOnlyMine
     ? dayRaidSummary.map(({ day, raidGroups }) => ({
@@ -4932,7 +5188,8 @@ function App() {
 
   // 요일별 현황의 시간 줄 하나: [시간 · 인원 수 · 직업 아이콘 · 참여(+)]. 가운데 목록과 PC 오른쪽 칸(펼친 시간대)이 함께 쓴다.
   //   forceOpen: 오른쪽 칸에서 항상 펼친 채로 보여 준다. idPrefix: 같은 줄이 두 곳에 있어도 id가 겹치지 않게 붙인다.
-  const renderDayRaidRow = ({ day, dayIndex, groupKey, raidName, difficulty, mode, timeMembers, members, time }, { forceOpen = false, idPrefix = '' } = {}) => {
+  // showMode: 요일별 현황처럼 같은 레이드의 트라이 · 반숙이상 줄이 한 묶음에 섞일 때 줄 앞에 공략 방식 배지를 붙인다.
+  const renderDayRaidRow = ({ day, dayIndex, groupKey, raidName, difficulty, mode, timeMembers, members, time }, { forceOpen = false, idPrefix = '', showMode = false } = {}) => {
     const renderMember = renderDayRaidMember(raidName)
     const rowKey = `${groupKey}-${time}`
     const voters = timeMembers[time] ?? []
@@ -5196,6 +5453,7 @@ function App() {
             setExpandedSummaryRows((prev) => ({ ...prev, [rowKey]: !prev[rowKey] }))
           }}
         >
+          {showMode && <ModeBadge mode={mode} />}
           <span className={`day-raid-time-tag ${isFullSlot ? 'is-full' : ''}`}>
             {formatTimeLabel(time)}
             <span className="day-raid-time-count">{formatArrangementHeadcount(slotArrangement, slotFullSize)}</span>
@@ -6311,7 +6569,8 @@ function App() {
         {visibleDayRaidSummary.map(({ day, raidGroups }, dayIndex) => {
           const isToday = weekDates[dayIndex].getTime() === todayStartTime
           const isPast = weekDates[dayIndex].getTime() < activeDayStartTime
-          // 시간순으로, 같은 시간이면 레이드 이름순으로
+          // 시간순으로, 같은 시간이면 레이드 이름순으로 늘어놓은 뒤 같은 레이드 · 난이도끼리 묶는다.
+          // 묶음 안은 트라이 → 반숙이상 순서이고, 같은 방식끼리는 시간순이다.
           const slots = raidGroups
             .flatMap((group) => group.times.map((time) => ({ day, time, raidName: group.raidName, difficulty: group.difficulty, mode: group.mode })))
             .sort((a, b) => timeSlots.indexOf(a.time) - timeSlots.indexOf(b.time) || a.raidName.localeCompare(b.raidName))
@@ -6322,30 +6581,34 @@ function App() {
                 <span>{day}{isToday && <em>오늘</em>}</span>
                 <span>{weekDates[dayIndex].getMonth() + 1}/{weekDates[dayIndex].getDate()}</span>
               </div>
-              {slots.length > 0 ? slots.map((slot) => {
-                const brief = getSlotBrief(slot)
-                const isShown = isSideSlotShown(slot)
+              {slots.length > 0 ? bundleByRaid(slots).map((bundle) => (
+                <div key={bundle.key} className="week-compact-bundle">
+                  <span className="week-compact-bundle-title">{bundle.raidName} {bundle.difficulty}</span>
+                  {bundle.items.map((slot) => {
+                    const brief = getSlotBrief(slot)
+                    const isShown = isSideSlotShown(slot)
 
-                return (
-                  <button
-                    key={`${slot.raidName}-${slot.difficulty}-${slot.mode}-${slot.time}`}
-                    type="button"
-                    id={`week-slot-${day}-${slot.raidName} / ${slot.difficulty} / ${slot.mode}-${slot.time}`}
-                    className={`week-compact-slot ${isShown ? 'is-selected' : ''} ${brief.isMine ? 'is-mine' : ''}`}
-                    aria-pressed={isShown}
-                    title="누르면 오른쪽 칸에서 인원과 버튼을 볼 수 있어요."
-                    onClick={() => selectSideSlot(slot)}
-                  >
-                    <strong>{formatTimeLabel(slot.time)}</strong>
-                    <span className="week-compact-count">{brief.headcountText}</span>
-                    <span className="week-compact-raid">{slot.raidName} {slot.difficulty}</span>
-                    <span className="week-compact-mode">{slot.mode}</span>
-                    {brief.progress && <span className="week-compact-progress">{brief.progress}</span>}
-                    {!brief.hasLeader && <span className="week-compact-warn">리더 없음</span>}
-                    {brief.isMine && <span className="week-compact-mine">내 시간</span>}
-                  </button>
-                )
-              }) : (
+                    return (
+                      <button
+                        key={`${slot.raidName}-${slot.difficulty}-${slot.mode}-${slot.time}`}
+                        type="button"
+                        id={`week-slot-${day}-${slot.raidName} / ${slot.difficulty} / ${slot.mode}-${slot.time}`}
+                        className={`week-compact-slot ${isShown ? 'is-selected' : ''} ${brief.isMine ? 'is-mine' : ''}`}
+                        aria-pressed={isShown}
+                        title={`${slot.raidName} ${slot.difficulty} ${slot.mode} · 누르면 오른쪽 칸에서 인원과 버튼을 볼 수 있어요.`}
+                        onClick={() => selectSideSlot(slot)}
+                      >
+                        <ModeBadge mode={slot.mode} />
+                        <strong>{formatTimeLabel(slot.time)}</strong>
+                        <span className="week-compact-count">{brief.headcountText}</span>
+                        {brief.progress && <span className="week-compact-progress">{brief.progress}</span>}
+                        {!brief.hasLeader && <span className="week-compact-warn">리더 없음</span>}
+                        {brief.isMine && <span className="week-compact-mine">내 시간</span>}
+                      </button>
+                    )
+                  })}
+                </div>
+              )) : (
                 <span className="week-compact-empty">{getEmptyText(showOnlyMine ? '내 신청 없음' : '신청 인원 없음')}</span>
               )}
             </div>
@@ -6501,8 +6764,9 @@ function App() {
                   aria-pressed={isSideSlotShown(slot)}
                   onClick={() => (isMobile ? openSlotInDaySummary(slot) : selectSideSlot(slot))}
                 >
+                  {/* 같은 시간에 트라이 · 반숙이상을 함께 신청해도 구분되게 공략 방식 배지를 붙인다. (요일별 현황과 같은 배지) */}
                   <span className="my-week-title">
-                    <strong>{slot.day} {formatTimeLabel(slot.time)}</strong> {slot.raidName} {slot.difficulty}
+                    <strong>{slot.day} {formatTimeLabel(slot.time)}</strong> {slot.raidName} {slot.difficulty} <ModeBadge mode={slot.mode} />
                   </span>
                   <span className="my-week-sub">
                     {slot.headcountText}{slot.partyLabel && !slot.isWaitlisted ? ` · ${slot.partyLabel}` : ''}
@@ -6573,6 +6837,12 @@ function App() {
             <span className="user-badge" title={loggedInNickname}>
               <span className="user-badge-name">{loggedInNickname}</span>
             </span>
+            {/* 관리자에게만: 다른 레기온원 대신 처리하는 화면 */}
+            {isAdmin && (
+              <button type="button" className="secondary-button small-logout admin-open-button" onClick={() => setAdminPanelOpen(true)}>
+                관리자
+              </button>
+            )}
             <button type="button" className="secondary-button small-logout" onClick={openPasswordChange}>
               비밀번호 변경
             </button>
@@ -6630,6 +6900,18 @@ function App() {
               >
                 사용 가이드
               </button>
+              {isAdmin && (
+                <button
+                  type="button"
+                  className="secondary-button admin-open-button"
+                  onClick={() => {
+                    setMobileMenuOpen(false)
+                    setAdminPanelOpen(true)
+                  }}
+                >
+                  관리자 · 대신 처리
+                </button>
+              )}
               <button type="button" className="secondary-button" onClick={openPasswordChangeFromMenu}>
                 비밀번호 변경
               </button>
@@ -7092,6 +7374,18 @@ function App() {
       )}
 
       {usageGuideOpen && <UsageGuide onClose={() => setUsageGuideOpen(false)} />}
+      {isAdmin && adminPanelOpen && (
+        <AdminPanel
+          people={getAdminPeople()}
+          getPerson={getAdminPerson}
+          actions={adminActions}
+          loadLog={() => fetchAdminActions(loggedInNickname.trim(), sessionPassword)}
+          busy={isSaving || isAdjustingEntries || Boolean(savingRunKey)}
+          isShared={isSharedMode}
+          todayName={weekdayNames[weekDates.findIndex((date) => date.getTime() === todayStartTime)] ?? weekdayNames[0]}
+          onClose={() => setAdminPanelOpen(false)}
+        />
+      )}
 
       {guideOpen && (
         <div className="save-confirm-backdrop" onClick={closeGuide}>
@@ -7378,31 +7672,36 @@ function App() {
                   )}
                   {isCardCollapsed ? null : raidGroups.length > 0 ? (
                     <div className="day-raid-list">
-                      {raidGroups.map(({ label, raidName, difficulty, mode, times, timeMembers, members }) => {
-                        const groupKey = `${day}-${label}`
-                        const renderMember = renderDayRaidMember(raidName)
+                      {/* 같은 레이드 · 난이도는 한 묶음으로 두고, 트라이 · 반숙이상은 줄마다 앞의 배지로 구분한다. (2026-12-01 사용자 결정) */}
+                      {bundleByRaid(raidGroups).map((bundle) => (
+                        <div key={`${day}-${bundle.key}`} className="day-raid-bundle">
+                          <strong>{bundle.raidName} <span className="day-raid-bundle-sub">{bundle.difficulty}</span></strong>
+                          {/* 시간대마다 한 줄: [공략 방식 · 시간 · 인원 수 · 직업 아이콘 · 참여(+)]. 누르면 인원 목록과 나머지 버튼이 펼쳐진다. */}
+                          <div className="day-raid-time-rows">
+                            {bundle.items.flatMap(({ label, raidName, difficulty, mode, times, timeMembers, members }) => {
+                              const groupKey = `${day}-${label}`
 
-                        return (
-                        <div key={groupKey} className="day-raid-bundle">
-                          <strong>{raidName} <span className="day-raid-bundle-sub">{difficulty} · {mode}</span></strong>
-                          {times.length > 0 ? (
-                            // 시간대마다 한 줄: [시간 · 인원 수 · 직업 아이콘 · 참여(+)]. 누르면 인원 목록과 나머지 버튼이 펼쳐진다.
-                            <div className="day-raid-time-rows">
-                              {times.map((time) => renderDayRaidRow({ day, dayIndex, groupKey, raidName, difficulty, mode, timeMembers, members, time }))}
-                            </div>
-                          ) : (
-                            <>
-                              <div className="day-raid-times">
-                                <span className="empty-role">시간 없음</span>
-                              </div>
-                              <div className="day-raid-members">
-                                {members.map((member) => renderMember(member, groupKey))}
-                              </div>
-                            </>
-                          )}
+                              if (times.length > 0) {
+                                return times.map((time) => renderDayRaidRow({ day, dayIndex, groupKey, raidName, difficulty, mode, timeMembers, members, time }, { showMode: true }))
+                              }
+
+                              const renderMember = renderDayRaidMember(raidName)
+
+                              return [
+                                <div key={groupKey} className="day-raid-no-time">
+                                  <div className="day-raid-times">
+                                    <ModeBadge mode={mode} />
+                                    <span className="empty-role">시간 없음</span>
+                                  </div>
+                                  <div className="day-raid-members">
+                                    {members.map((member) => renderMember(member, groupKey))}
+                                  </div>
+                                </div>,
+                              ]
+                            })}
+                          </div>
                         </div>
-                        )
-                      })}
+                      ))}
                     </div>
                   ) : (
                     <div className="empty-role">

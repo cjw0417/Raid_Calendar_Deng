@@ -55,6 +55,8 @@ const resultMessages = {
   alt_limit: '부캐는 5개까지 연결할 수 있어요.',
   alt_invalid_password: '부캐 비밀번호가 맞지 않아요. 부캐가 따로 정해 둔 비밀번호를 입력해 주세요.',
   alt_time_conflict: '부캐가 이번 주에 본캐 · 다른 부캐와 같은 레이드를 같은 시간에 신청했어요. 겹치는 신청을 먼저 지워 주세요.',
+  not_admin: '관리자만 할 수 있어요. 관리자 목록을 확인해 주세요.',
+  not_alt: '본캐에 연결된 부캐가 아니에요.',
 }
 
 export function describeAuthResult(result) {
@@ -105,7 +107,44 @@ function checkNewPassword(newPassword) {
   return newPassword === LOCAL_INITIAL_PASSWORD ? 'same_as_initial' : null
 }
 
+// ---------- 관리자 대신 처리 (supabase_admin.sql) ----------
+// 관리자가 다른 사람 대신 처리할 때 비밀번호 자리에 이것을 넘긴다. callRpc가 admin_act로 돌려 보낸다.
+// DB는 관리자 비밀번호를 확인한 뒤, 그 사람이 직접 누를 때와 같은 함수를 같은 규칙으로 실행한다.
+export function adminCredential(adminNickname, adminPassword) {
+  return { isAdminCredential: true, adminNickname, adminPassword }
+}
+
+// admin_act가 대신 실행할 수 있는 함수 (supabase_admin.sql의 목록과 같다)
+const ADMIN_ACT_FUNCTIONS = new Set([
+  'member_save_schedule',
+  'member_delete_schedule',
+  'member_delete_all_schedules',
+  'member_set_slot_status',
+  'member_raid_rally',
+  'member_adjust_raid_entries',
+])
+
+const LOCAL_ADMINS_KEY = 'raid-calendar-admins-v1'
+
 async function callRpc(name, params) {
+  const credential = params?.p_password
+
+  if (credential?.isAdminCredential) {
+    if (!ADMIN_ACT_FUNCTIONS.has(name)) {
+      return { error: 'bad_request' }
+    }
+
+    const targetParams = { ...params }
+    delete targetParams.p_password
+
+    return callRpc('admin_act', {
+      p_admin_nickname: credential.adminNickname,
+      p_admin_password: credential.adminPassword,
+      p_action: name,
+      p_params: targetParams,
+    })
+  }
+
   const { data, error } = await supabase.rpc(name, params)
 
   if (error) {
@@ -357,6 +396,67 @@ export function setSlotStatus(nickname, password, slot, action) {
     p_mode: slot.mode,
     p_action: action,
   })
+}
+
+// 관리자인지. '관리자' 버튼을 보여 줄지만 정하고, 실제 권한은 DB가 관리자 비밀번호로 다시 확인한다.
+// Supabase는 admin_members 표(supabase_admin.sql, 실행 전이면 false), 로컬 모드는 이 브라우저의 관리자 목록.
+export async function checkIsAdmin(nickname) {
+  if (!nickname) {
+    return false
+  }
+
+  if (supabase) {
+    try {
+      return Boolean(await callRpc('member_is_admin', { p_nickname: nickname }))
+    } catch {
+      return false
+    }
+  }
+
+  try {
+    return JSON.parse(localStorage.getItem(LOCAL_ADMINS_KEY) ?? '[]').includes(nickname)
+  } catch {
+    return false
+  }
+}
+
+// 관리자 계정 정리 (supabase_admin.sql의 admin_account).
+// action: 'reset_password' 비밀번호 · 찾기 답 지우기 | 'unlock' 잠금 풀기 | 'unlink_alt' 부캐 연결 끊기 (nickname이 부캐)
+// 반환값: 'ok' 또는 오류 코드 ('not_admin' | 'invalid' | 'locked' | 'no_password' | 'not_alt' | 'bad_request')
+export async function adminAccountAction(adminNickname, adminPassword, action, nickname) {
+  if (supabase) {
+    return callRpc('admin_account', {
+      p_admin_nickname: adminNickname,
+      p_admin_password: adminPassword,
+      p_action: action,
+      p_nickname: nickname,
+    })
+  }
+
+  // 로컬 모드: 이 브라우저에 둔 비밀번호만 지운다. (잠금 · 부캐 연결은 Supabase 모드에만 있다)
+  if (action !== 'reset_password') {
+    return 'bad_request'
+  }
+
+  const credentials = readLocalCredentials()
+
+  if (!credentials[nickname]) {
+    return 'no_password'
+  }
+
+  delete credentials[nickname]
+  localStorage.setItem(LOCAL_CREDENTIALS_KEY, JSON.stringify(credentials))
+  return 'ok'
+}
+
+// 이번 주 관리 기록 (supabase_admin.sql의 admin_recent_actions). 관리자 비밀번호로 확인한다.
+// 반환값: { actions: [...] } 또는 { error }. 로컬 모드는 기록을 남기지 않아 null.
+export async function fetchAdminActions(adminNickname, adminPassword) {
+  if (!supabase) {
+    return null
+  }
+
+  return callRpc('admin_recent_actions', { p_admin_nickname: adminNickname, p_admin_password: adminPassword })
 }
 
 // 직접 배치 저장 (supabase_raid_runs.sql). 그 시간대에 리딩 가능(O)으로 신청한 사람만 바꿀 수 있다.

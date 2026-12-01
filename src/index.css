@@ -39,6 +39,15 @@
   --warn: #ffd27a;
   --bad: #ff9b9b;
   --info: #9cc9ff;
+  /* 공략 방식 배지: 트라이 = 보라 강조, 반숙이상 = 처음 앱의 두 번째 강조색(하늘색, --accent-2) */
+  --mode-try: var(--accent-line);
+  --mode-try-soft: var(--accent-soft);
+  --mode-try-line: rgba(152, 159, 231, 0.4);
+  --mode-half: var(--accent-2);
+  --mode-half-soft: rgba(76, 201, 240, 0.14);
+  --mode-half-line: rgba(76, 201, 240, 0.4);
+  /* 팝업 뒤를 가리는 막 (사용 가이드와 같은 값) */
+  --scrim: rgba(3, 7, 15, 0.72);
 
   --text: #f1f3fc;
   --text-muted: #b6bdd2;

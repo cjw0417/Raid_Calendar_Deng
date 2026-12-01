@@ -11,6 +11,7 @@
 --     부캐 닉네임으로는 따로 로그인하지 않는다.
 --   - 같은 계정(본캐 + 부캐)의 두 캐릭터가 같은 레이드(레이드 · 난이도 · 공략 방식)를 같은 요일 · 시간에 신청할 수 없다.
 --     같은 시간에 서로 다른 레이드를 신청하는 것은 된다.
+--   - 관리자 대신 처리(supabase_admin.sql)를 쓰면 아래 SQL 작업도 앱의 관리자 화면에서 할 수 있다.
 --
 -- 부캐 연결을 관리자가 직접 끊으려면:
 --   delete from public.member_alts where alt_nickname = '부캐닉네임';
@@ -121,6 +122,13 @@ declare
   cred public.member_credentials;
   initial_password text;
 begin
+  -- 관리자 대신 처리 (supabase_admin.sql의 admin_act): 관리자 비밀번호를 확인한 뒤 그 호출 안에서만 이 표시를 켠다.
+  -- set_config(..., true)로 켜서 호출(트랜잭션)이 끝나면 저절로 꺼지고, 앱에서 직접 켤 방법은 없다.
+  -- 로그인 · 처음 비밀번호 설정(p_allow_initial = true)에는 쓰지 않는다.
+  if not p_allow_initial and coalesce(current_setting('raid.admin_actor', true), '') <> '' then
+    return 'ok';
+  end if;
+
   select * into cred from public.member_credentials where nickname = account_nickname for update;
 
   if not found then

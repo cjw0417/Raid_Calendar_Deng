@@ -252,6 +252,12 @@
   font-size: 0.9rem;
 }
 
+/* 공략 방식 배지: 글자 줄 가운데에 맞춘다 */
+.my-week-title .mode-badge {
+  margin-left: 2px;
+  vertical-align: 1px;
+}
+
 .my-week-sub {
   grid-column: 1;
   color: var(--text-muted);
@@ -531,14 +537,33 @@
   font-variant-numeric: tabular-nums;
 }
 
-.week-compact-raid,
-.week-compact-mode {
-  color: var(--text-muted);
+/* 같은 레이드 · 난이도 묶음: 제목 아래에 트라이 · 반숙이상 칸이 이어진다 */
+.week-compact-bundle {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.week-compact-bundle + .week-compact-bundle {
+  margin-top: 4px;
+}
+
+.week-compact-bundle-title {
+  color: var(--text);
+  font-size: 0.74rem;
+  font-weight: 700;
+  line-height: 1.35;
+  word-break: keep-all;
   overflow-wrap: anywhere;
 }
 
-.week-compact-mode {
-  font-size: 0.72rem;
+.week-compact-slot .mode-badge {
+  margin-bottom: 2px;
+}
+
+/* 펼친 칸(보라 바탕) 위에서도 트라이 배지가 묻히지 않게 */
+.week-compact-slot.is-selected .mode-badge {
+  background: var(--bg-control);
 }
 
 .week-compact-progress {

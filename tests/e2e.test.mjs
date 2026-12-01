@@ -1933,12 +1933,15 @@ for (const device of ['pc', 'mobile']) {
     (await page.locator('.week-compact-day.is-today .week-compact-day-head').innerText()).replace(/\s+/g, ' '),
   ], [1, 7, '수오늘 12/23'])
   check('가운데: 오른쪽 칸에 펼친 시간대만 표시', [await page.locator('.week-compact-slot.is-selected').count(), await page.locator(FRI_SLOT).evaluate((el) => el.classList.contains('is-selected'))], [1, true])
-  check('가운데: 작은 칸에 시간 · 인원 · 레이드 · 내 시간', (await page.locator(FRI_SLOT).innerText()).replace(/\s+/g, ' '), '21:00 20/20 +3 무스펠 보통 트라이 내 시간')
+  check('가운데: 레이드 묶음 제목 아래 작은 칸에 공략 방식 · 시간 · 인원 · 내 시간', [
+    await page.locator(FRI_SLOT).locator('xpath=..').locator('.week-compact-bundle-title').innerText(),
+    (await page.locator(FRI_SLOT).innerText()).replace(/\s+/g, ' '),
+  ], ['무스펠 보통', '트라이 21:00 20/20 +3 내 시간'])
   check('가운데: 파티 표는 인원 수만, 펼친 칸을 표시', [await page.locator('[id="party-cell-금-21:00"]').innerText(), await page.locator('.party-compact-cell.is-selected').count(), await page.locator('[id="party-cell-토-22:00"]').innerText()], ['20/20 +3', 1, '1/10'])
   check('오른쪽 칸: 지금 할 일(확정 1건)', [await page.locator('.side-column .my-todo h2').innerText(), await page.locator('.my-count').innerText(), await page.locator('.my-todo .confirm-needed-item').count()], ['지금 할 일', '1', 1])
   check('오른쪽 칸: 내 이번 주 일정을 가까운 순서로, 상태와 함께', (await page.locator('.my-week-item').allInnerTexts()).map((text) => text.replace(/\s+/g, ' ')), [
-    '금 21:00 무스펠 보통 20/20 +3 · 1공대 A파티 미확정 확정 준비 확인 출발 클리어',
-    '토 21:00 무스펠 보통 2/10 · A파티 목 13:00부터 확정',
+    '금 21:00 무스펠 보통 트라이 20/20 +3 · 1공대 A파티 미확정 확정 준비 확인 출발 클리어',
+    '토 21:00 무스펠 보통 트라이 2/10 · A파티 목 13:00부터 확정',
   ])
   check('상단: 리셋까지 남은 시간', (await page.locator('.topbar-reset').innerText()).replace(/\s+/g, ' '), '리셋 6일 3시간 후')
   check('누르는 칸은 높이 44px 이상 (작은 칸 · 내 일정)', await page.evaluate(() => [...document.querySelectorAll('.week-compact-slot, .my-week-item')].every((el) => el.getBoundingClientRect().height >= 44)), true)
@@ -2039,6 +2042,58 @@ for (const device of ['pc', 'mobile']) {
     await sized.context.close()
   }
 
+  // 요일별 현황: 같은 레이드 · 난이도는 한 묶음, 트라이 · 반숙이상은 줄마다 배지로 구분 (2026-12-01 사용자 결정)
+  // 금요일에 무스펠 보통 트라이(21:00)와 반숙이상(21:00 · 22:00), 에라쿠스 유적 1단계 트라이(20:00)가 함께 있다.
+  {
+    const halfA = sched('반숙러1', 1, { 금: ['21:00', '22:00'] }, { id: 'half-a', mode: '반숙이상' })
+    const halfB = sched('반숙러2', 2, { 금: ['21:00'] }, { id: 'half-b', mode: '반숙이상' })
+    const erakus = sched('에라쿠스러', 3, { 금: ['20:00'] }, { id: 'erakus-a', raidName: '에라쿠스 유적', difficulty: '1단계' })
+    // 나도 금 21:00에 트라이와 반숙이상을 함께 신청했다. (같은 시간 다른 레이드 조합은 된다)
+    const mineHalf = sched(NICK, 0, { 금: ['21:00'] }, { id: 'mine-half', mode: '반숙이상' })
+    const modeSchedules = [mine, mineHalf, halfA, halfB, erakus]
+    // 요일 칸 하나의 [묶음 제목, [줄마다 '배지 시간']] 목록. 시간은 줄 id의 끝(HH:MM)에서 읽는다.
+    const bundlesOf = (page, dayCard, bundleSelector, titleSelector, rowSelector) => page.evaluate(({ dayCard, bundleSelector, titleSelector, rowSelector }) => (
+      [...document.querySelectorAll(`${dayCard} ${bundleSelector}`)].map((bundle) => [
+        bundle.querySelector(titleSelector).innerText.replace(/\s+/g, ' ').trim(),
+        [...bundle.querySelectorAll(rowSelector)].map((row) => `${row.querySelector('.mode-badge')?.innerText ?? '-'} ${row.id.slice(-5)}`),
+      ])
+    ), { dayCard, bundleSelector, titleSelector, rowSelector })
+    const byTitle = (bundles) => [...bundles].sort(([a], [b]) => a.localeCompare(b))
+    // 간단히 보기는 묶음을 가장 이른 시간 순서로 둔다. (자세히 보기 · 모바일은 묶음 순서를 따로 정하지 않아 제목 순으로 비교)
+    const expected = [
+      ['에라쿠스 유적 1단계', ['트라이 20:00']],
+      ['무스펠 보통', ['트라이 21:00', '반숙이상 21:00', '반숙이상 22:00']],
+    ]
+
+    const pc = await open(LOCAL, { schedules: modeSchedules, sidePanel: null })
+    await login(pc.page)
+    check('간단히 보기: 레이드로 묶고 줄마다 공략 방식 (트라이 → 반숙이상)', await bundlesOf(pc.page, '.week-compact-day:nth-child(3)', '.week-compact-bundle', '.week-compact-bundle-title', '.week-compact-slot'), expected)
+    check('간단히 보기: 두 방식의 배지 색이 다름', await pc.page.evaluate(() => {
+      const [tryBadge, halfBadge] = ['.mode-badge.is-try', '.mode-badge.is-half'].map((selector) => getComputedStyle(document.querySelector(`.week-compact ${selector}`)).color)
+      return tryBadge !== halfBadge
+    }), true)
+    check('간단히 보기: 누르는 칸은 높이 44px 이상', await pc.page.evaluate(() => [...document.querySelectorAll('.week-compact-slot')].every((el) => el.getBoundingClientRect().height >= 44)), true)
+    check('내 이번 주 일정에도 공략 방식 배지 (같은 시간 트라이 · 반숙이상 구분)', (await pc.page.locator('.side-column .my-week-title').allInnerTexts()).map((text) => text.replace(/\s+/g, ' ').trim()).sort(), [
+      '금 21:00 무스펠 보통 반숙이상',
+      '금 21:00 무스펠 보통 트라이',
+      '토 21:00 무스펠 보통 트라이',
+    ])
+    await pc.page.locator('.week-compact').screenshot({ path: join(out, 'pc-mode-compact.png') })
+    await pc.page.locator('.pc-view-toggle').click()
+    check('자세히 보기: 레이드로 묶고 줄마다 공략 방식', byTitle(await bundlesOf(pc.page, '.day-raid-card:nth-child(3)', '.day-raid-bundle', ':scope > strong', '.day-raid-time-row')), byTitle(expected))
+    await pc.page.locator('.day-raid-summary-panel').screenshot({ path: join(out, 'pc-mode-full.png') })
+    await pc.context.close()
+
+    const phone = await open(LOCAL, { schedules: modeSchedules, viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
+    await login(phone.page)
+    await phone.page.locator('.mobile-tab', { hasText: '이번 주' }).tap()
+    await phone.page.locator('.mobile-day-tabs[data-section="day"] .mobile-day-tab', { hasText: '금' }).tap()
+    check('모바일 이번 주: 레이드로 묶고 줄마다 공략 방식', byTitle(await bundlesOf(phone.page, '.day-raid-card:nth-child(3)', '.day-raid-bundle', ':scope > strong', '.day-raid-time-row')), byTitle(expected))
+    check('모바일: 공략 방식 배지 글자 12px 이상', await phone.page.evaluate(() => [...document.querySelectorAll('.mode-badge')].filter((el) => el.offsetParent).every((el) => parseFloat(getComputedStyle(el).fontSize) >= 12)), true)
+    await phone.page.screenshot({ path: join(out, 'm-mode-day.png') })
+    await phone.context.close()
+  }
+
   // 이번 주 신청이 없는 사람: 왼쪽에 신청 폼이 바로 보이고, 오른쪽 칸은 사람이 가장 많이 모인 시간을 보여 준다
   const blank = await open(LOCAL, { schedules: crowd, sidePanel: null })
   await login(blank.page)
@@ -2057,6 +2112,185 @@ for (const device of ['pc', 'mobile']) {
   await narrow.page.waitForFunction(() => document.querySelector('.side-slot').getBoundingClientRect().top >= -1)
   check('1100px: 아래의 칸을 누르면 위의 상세가 화면에 들어오도록 올라감', [await narrow.page.locator('.side-slot-head strong').innerText(), await narrow.page.evaluate(() => document.querySelector('.side-slot').getBoundingClientRect().top < window.innerHeight)], ['토요일 12/26 · 22:00', true])
   await narrow.context.close()
+}
+
+// ---------- 관리자 대신 처리 (2026-12-02 사용자 결정: 상단 '관리자' → 따로 화면, 사람을 고른 뒤 그 사람 신청을 처리) ----------
+{
+  const ADMINS = { 'raid-calendar-admins-v1': JSON.stringify([NICK]) }
+  const mine = sched(NICK, 0, { 토: ['21:00'] }, { id: 'adm-me' })
+  // 수요일 20:30: 금 21:00은 확정을 받는 중이다.
+  const target = sched('대상원', 1, { 금: ['21:00'] }, { id: 'adm-target', power: '700~800k' })
+  const waitToast = (page, text) => page.waitForFunction((t) => [...document.querySelectorAll('.toast-message')].some((el) => el.innerText.includes(t)), text)
+  const stored = (page) => page.evaluate(() => JSON.parse(localStorage.getItem('raid-calendar-raid-schedules-v1')))
+  const selectionOf = async (page, nickname, mode = '트라이') => Object.fromEntries(Object.entries((await stored(page)).find((entry) => entry.nickname === nickname && entry.mode === mode)?.dayTimeSelection ?? {}).filter(([, times]) => times.length > 0))
+  const topbarHeight = (page) => page.evaluate(() => Math.round(document.querySelector('.topbar').getBoundingClientRect().height))
+
+  // 관리자가 아니면 버튼이 없다 (1280px: 상단 높이를 비교하려고 좁은 PC로 본다)
+  const plain = await open(LOCAL, { schedules: [mine, target], viewport: { width: 1280, height: 900 }, sidePanel: null })
+  await login(plain.page)
+  const plainTopbar = await topbarHeight(plain.page)
+  check('관리자가 아니면 관리자 버튼 없음', await plain.page.locator('.admin-open-button').count(), 0)
+  await plain.context.close()
+
+  const { page, context } = await open(LOCAL, { schedules: [mine, target], viewport: { width: 1280, height: 900 }, sidePanel: null, extraStorage: ADMINS })
+  await login(page)
+  await page.locator('.admin-open-button').waitFor()
+  check('관리자: 상단에 관리자 버튼, 상단은 그대로 한 줄 (1280px)', [await page.locator('.admin-open-button').innerText(), await topbarHeight(page)], ['관리자', plainTopbar])
+  await page.locator('.admin-open-button').click()
+  const panel = page.locator('.admin-panel')
+  check('관리자 화면: 이번 주 신청이 있는 사람이 먼저', [await panel.isVisible(), (await panel.locator('.admin-person > span').allInnerTexts()).slice(0, 2).sort()], [true, ['대상원', NICK].sort()])
+  check('관리 기록: 로컬 모드는 남기지 않는다고 알림', (await panel.locator('section', { has: page.locator('#admin-log-title') }).innerText()).includes('관리 기록은 Supabase에 연결했을 때만 남아요.'), true)
+  await panel.locator('.admin-person', { hasText: '대상원' }).click()
+  const slotRow = panel.locator('.admin-slot').first()
+  const slotText = (await slotRow.innerText()).replace(/\s+/g, ' ')
+  check('고른 사람의 신청: 시간 · 레이드 · 방식 · 상태와 버튼', [
+    slotText.startsWith('금 21:00 무스펠 보통 트라이'),
+    slotText.includes('미확정 · 확정 받는 중'),
+    await slotRow.locator('button').allInnerTexts(),
+  ], [true, true, ['참여 확정', '일정 변경', '옮기기', '빼기']])
+  check('저장된 캐릭터 정보를 보여 줌', (await panel.locator('.admin-character').innerText()).includes('검성 · 700~800k · 리딩 불가'), true)
+  check('관리자 화면: 누르는 칸은 44px 이상', await page.evaluate(() => [...document.querySelectorAll('.admin-panel button, .admin-panel select, .admin-panel input')].every((el) => el.getBoundingClientRect().height >= 44)), true)
+
+  await slotRow.locator('button', { hasText: '참여 확정' }).click()
+  await waitToast(page, '참여를 확정했어요')
+  check('대신 참여 확정: 상태가 확정함, 확정 취소 버튼', [(await slotRow.locator('.admin-slot-state').innerText()).includes('확정함'), await slotRow.locator('button', { hasText: '확정 취소' }).count()], [true, 1])
+  check('대신 참여 확정: 대상원 이름으로 저장', (await page.evaluate(() => JSON.parse(localStorage.getItem('raid-calendar-slot-status-v1') ?? '[]'))).some((item) => item.nickname === '대상원' && item.status === 'confirmed'), true)
+
+  await slotRow.locator('button', { hasText: '옮기기' }).click()
+  await slotRow.locator('.admin-move select').first().selectOption('토')
+  await slotRow.locator('.admin-move select').nth(1).selectOption('22:00')
+  await slotRow.locator('button', { hasText: '옮기기 확인' }).click()
+  await waitToast(page, '로 옮겼어요')
+  check('옮기기: 금 21:00 → 토 22:00', await selectionOf(page, '대상원'), { 토: ['22:00'] })
+  await page.locator('.toast', { hasText: '로 옮겼어요' }).locator('.toast-action').click()
+  await waitToast(page, '옮기기를 되돌렸어요')
+  check('옮기기 되돌리기: 다시 금 21:00', await selectionOf(page, '대상원'), { 금: ['21:00'] })
+
+  // 앱을 안 쓰는 사람: 이름을 적고 대신 신청
+  await panel.locator('.admin-search input').fill('새회원')
+  await panel.locator('.admin-new-person').click()
+  const form = panel.locator('.admin-signup')
+  const field = (name) => form.locator('.admin-field', { hasText: name }).locator('select, input')
+  await field('공략 방식').selectOption('반숙이상')
+  await field('요일').selectOption('토')
+  await field('시간').selectOption('21:00')
+  await form.locator('button[type="submit"]').click()
+  check('대신 신청: 직업을 고르지 않으면 안내', await form.locator('.admin-error').innerText(), '직업을 골라 주세요.')
+  await field('직업').selectOption('궁성')
+  await field('전투력').fill('820')
+  await form.locator('button[type="submit"]').click()
+  await waitToast(page, '새회원 대신 무스펠 보통 반숙이상 토요일 21:00 신청했어요')
+  check('대신 신청: 새회원 이름으로 저장되고 목록에 보임', [await selectionOf(page, '새회원', '반숙이상'), (await panel.locator('.admin-slot').first().innerText()).replace(/\s+/g, ' ').startsWith('토 21:00 무스펠 보통 반숙이상')], [{ 토: ['21:00'] }, true])
+  await page.locator('.toast', { hasText: '새회원 대신' }).locator('.toast-action').click()
+  await waitToast(page, '대신 신청을 취소했어요')
+  check('대신 신청 취소: 넣은 시간이 빠짐', [await selectionOf(page, '새회원', '반숙이상'), await panel.locator('.admin-slot').count()], [{}, 0])
+  await form.locator('button[type="submit"]').click()
+  await page.waitForFunction(() => document.querySelectorAll('.admin-slot').length === 1)
+  await field('요일').selectOption('수')
+  await field('시간').selectOption('19:00')
+  await form.locator('button[type="submit"]').click()
+  await waitToast(page, '이미 지났거나')
+  check('대신 신청도 같은 규칙: 지난 시간은 안 됨', await selectionOf(page, '새회원', '반숙이상'), { 토: ['21:00'] })
+  await page.screenshot({ path: join(out, 'pc-admin.png') })
+
+  // 빼기 → 되돌리기, 모두 빼기
+  await panel.locator('.admin-slot').first().locator('button', { hasText: '빼기' }).click()
+  await waitToast(page, '시간을 삭제했어요')
+  check('빼기: 새회원의 신청이 빠짐', await panel.locator('.admin-slot').count(), 0)
+  await page.locator('.toast-action', { hasText: '되돌리기' }).click()
+  await waitToast(page, '되돌렸어요')
+  check('빼기 되돌리기: 다시 들어옴', await selectionOf(page, '새회원', '반숙이상'), { 토: ['21:00'] })
+  page.once('dialog', (dialog) => dialog.accept())
+  await panel.locator('.admin-remove-all').click()
+  await waitToast(page, '새회원의 신청을 모두 삭제했어요')
+  check('모두 빼기: 새회원 신청 없음', (await stored(page)).filter((entry) => entry.nickname === '새회원').length, 0)
+
+  // 계정: 비밀번호 초기화 (로컬 모드는 이 브라우저의 비밀번호만)
+  await page.evaluate(() => {
+    const credentials = JSON.parse(localStorage.getItem('raid-calendar-credentials-v1'))
+    localStorage.setItem('raid-calendar-credentials-v1', JSON.stringify({ ...credentials, 대상원: { passwordHash: 'x', hintQuestion: '어릴 적 별명은?', hintAnswerHash: 'y' } }))
+  })
+  await panel.locator('.admin-search input').fill('대상')
+  await panel.locator('.admin-person', { hasText: '대상원' }).click()
+  page.once('dialog', (dialog) => dialog.accept())
+  await panel.locator('button', { hasText: '비밀번호 초기화' }).click()
+  await waitToast(page, '대상원의 비밀번호를 초기화했어요')
+  check('비밀번호 초기화: 대상원 비밀번호만 지움', Object.keys(await page.evaluate(() => JSON.parse(localStorage.getItem('raid-calendar-credentials-v1')))), [NICK])
+  await panel.locator('.admin-close').click()
+  check('닫기', await page.locator('.admin-panel').count(), 0)
+  await context.close()
+
+  // 휴대폰: 메뉴 ☰ 안에서 열고, 화면 전체를 쓴다
+  const phone = await open(LOCAL, { schedules: [mine, target], viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, extraStorage: ADMINS })
+  await login(phone.page)
+  await phone.page.locator('.mobile-menu-button').tap()
+  await phone.page.locator('.mobile-nav-drawer .admin-open-button').tap()
+  await phone.page.locator('.admin-person', { hasText: '대상원' }).tap()
+  check('모바일 관리자 화면: 화면 전체 · 가로 넘침 없음 · 본문 글자 15px', await phone.page.evaluate(() => {
+    const panelRect = document.querySelector('.admin-panel').getBoundingClientRect()
+    const body = document.querySelector('.admin-body')
+    return [Math.round(panelRect.width), body.scrollWidth <= body.clientWidth, parseFloat(getComputedStyle(document.querySelector('.admin-panel')).fontSize)]
+  }), [390, true, 15])
+  check('모바일 관리자 화면: 보조 글자 12px 이상', await phone.page.evaluate(() => [...document.querySelectorAll('.admin-panel small, .admin-panel .admin-slot-state, .admin-panel .admin-field, .admin-panel .mode-badge')].every((el) => parseFloat(getComputedStyle(el).fontSize) >= 12)), true)
+  await phone.page.screenshot({ path: join(out, 'm-admin.png') })
+  await phone.page.goBack()
+  await phone.page.waitForFunction(() => !document.querySelector('.admin-panel'))
+  check('모바일 관리자 화면: 뒤로 가기로 닫힘 (앱은 그대로)', [await phone.page.locator('.admin-panel').count(), await phone.page.locator('.app-shell').count()], [0, 1])
+  await phone.context.close()
+}
+
+// ---------- 관리자 대신 처리: Supabase 모드는 관리자 비밀번호로 admin_act · admin_account를 부른다 (가짜 Supabase) ----------
+{
+  const toRow = (e) => ({ id: e.id, nickname: e.nickname, raid_name: e.raidName, difficulty: e.difficulty, mode: e.mode, days: e.days, times: e.times, day_time_selection: e.dayTimeSelection, attendance: e.attendance, class_name: e.className, power: e.power, lead_ready: e.leadReady, updated_at: e.updatedAt })
+  const targetRow = toRow(sched('대상원', 1, { 금: ['21:00'] }, { id: 'adm-remote' }))
+  const calls = []
+  const routes = (context) => context.route(`${FAKE_SUPABASE}/**`, async (route) => {
+    const url = route.request().url()
+    const headers = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' }
+    if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers })
+    const rpcName = url.includes('/rpc/') ? url.split('/rpc/')[1].split('?')[0] : ''
+    if (rpcName) calls.push({ name: rpcName, params: route.request().postDataJSON() })
+    let body = url.includes('nickname=eq') ? 'null' : '[]'
+    if (rpcName === 'member_login') body = '"ok"'
+    else if (rpcName === 'member_is_admin') body = 'true'
+    else if (rpcName === 'admin_act') body = JSON.stringify({ statuses: [{ week_start: '2026-12-23', day: '금', time: '21:00', raid_name: '무스펠', difficulty: '보통', mode: '트라이', nickname: '대상원', status: 'confirmed' }] })
+    else if (rpcName === 'admin_account') body = '"ok"'
+    else if (rpcName === 'admin_recent_actions') body = JSON.stringify({ actions: [
+      { id: 2, admin_nickname: NICK, target_nickname: '대상원', action: 'member_set_slot_status', params: { p_nickname: '대상원', p_day: '금', p_time: '21:00', p_raid_name: '무스펠', p_difficulty: '보통', p_mode: '트라이', p_action: 'confirm' }, result: { ok: true }, created_at: '2026-12-23T20:10:00+09:00' },
+      { id: 1, admin_nickname: NICK, target_nickname: '대상원', action: 'member_save_schedule', params: { p_nickname: '대상원', p_schedule: { raid_name: '무스펠', difficulty: '보통', mode: '반숙이상', day_time_selection: { 토: ['21:00'] } } }, result: { error: 'time_conflict' }, created_at: '2026-12-23T20:05:00+09:00' },
+    ] })
+    else if (url.includes('/rest/v1/raid_schedules')) body = JSON.stringify([targetRow])
+    return route.fulfill({ status: 200, headers, contentType: 'application/json', body })
+  })
+  const { page, context } = await open(REMOTE, { routes, members: [], extraStorage: { 'raid-calendar-login-v1': NICK, 'raid-calendar-saved-password-v1': PW } })
+  await page.locator('.admin-open-button').click()
+  await page.locator('.admin-log li').first().waitFor()
+  check('이번 주 관리 기록: 시각 · 누가 → 누구 · 무엇을, 안 된 일은 까닭', (await page.locator('.admin-log li').allInnerTexts()).map((text) => text.replace(/\s+/g, ' ')), [
+    `12/23(수) 20:10 ${NICK} → 대상원 · 금 21:00 무스펠 보통 트라이 참여 확정`,
+    `12/23(수) 20:05 ${NICK} → 대상원 · 무스펠 보통 반숙이상 신청 저장 (토 21:00) 안 됨 · 같은 레이드를 같은 시간에 신청한 다른 캐릭터가 있어요.`,
+  ])
+  await page.locator('section', { has: page.locator('#admin-log-title') }).screenshot({ path: join(out, 'pc-admin-log.png') })
+  const logCalls = () => calls.filter((call) => call.name === 'admin_recent_actions')
+  check('관리 기록은 관리자 비밀번호로 불러옴', [logCalls()[0]?.params.p_admin_nickname, logCalls()[0]?.params.p_admin_password === PW], [NICK, true])
+  await page.locator('.admin-person', { hasText: '대상원' }).click()
+  await page.locator('.admin-slot button', { hasText: '참여 확정' }).click()
+  await page.waitForFunction(() => [...document.querySelectorAll('.toast-message')].some((el) => el.innerText.includes('참여를 확정했어요')))
+  const act = calls.find((call) => call.name === 'admin_act')
+  check('Supabase: 대신 처리는 admin_act로 (관리자 비밀번호, 대상 이름, 대상 비밀번호 없음)', [
+    act?.params.p_admin_nickname,
+    act?.params.p_admin_password === PW,
+    act?.params.p_action,
+    act?.params.p_params.p_nickname,
+    'p_password' in (act?.params.p_params ?? {}),
+    calls.some((call) => call.name === 'member_set_slot_status'),
+  ], [NICK, true, 'member_set_slot_status', '대상원', false, false])
+  for (let tries = 0; tries < 30 && logCalls().length < 2; tries += 1) await page.waitForTimeout(100)
+  check('대신 처리를 하면 관리 기록을 다시 불러옴', logCalls().length >= 2, true)
+  await page.locator('.admin-panel button', { hasText: '잠금 풀기' }).click()
+  await page.waitForFunction(() => [...document.querySelectorAll('.toast-message')].some((el) => el.innerText.includes('잠금을 풀었어요')))
+  const account = calls.find((call) => call.name === 'admin_account')
+  check('Supabase: 잠금 풀기는 admin_account로', [account?.params.p_action, account?.params.p_nickname, account?.params.p_admin_password === PW], ['unlock', '대상원', true])
+  await context.close()
 }
 
 

@@ -1,5 +1,44 @@
 /* 색 보정. App.css 뒤에 불러와 덮어쓴다.
-   색은 처음 앱의 색 그대로이고 바탕만 #000000이다. 여기에는 새 화면에 필요한 것만 둔다. */
+   색은 처음 앱의 색 그대로이고 바탕만 #0f1118이다. 여기에는 새 화면에 필요한 것만 둔다. */
+
+/* 공략 방식 배지 (트라이 · 반숙이상): 요일별 현황에서 같은 레이드 묶음 안의 줄을 구분한다.
+   색이 달라도 글자를 그대로 적어 색만으로 알리지 않는다. */
+.mode-badge {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  line-height: 1.6;
+  white-space: nowrap;
+}
+
+.mode-badge.is-try {
+  border-color: var(--mode-try-line);
+  background: var(--mode-try-soft);
+  color: var(--mode-try);
+}
+
+.mode-badge.is-half {
+  border-color: var(--mode-half-line);
+  background: var(--mode-half-soft);
+  color: var(--mode-half);
+}
+
+/* 휴대폰: 보조 글자 12px 이상 */
+@media (max-width: 640px) {
+  .mode-badge {
+    font-size: 0.75rem;
+  }
+}
+
+/* 요일별 현황의 시간 없는 신청 (드물다): 배지와 '시간 없음'을 한 줄에 */
+.day-raid-no-time .day-raid-times {
+  align-items: center;
+}
 
 /* 요일 칸이 좁아도 '무스펠 보 통'처럼 낱말 중간에서 끊기지 않게 한다 */
 .week-compact-slot {
