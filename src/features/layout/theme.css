@@ -10,7 +10,7 @@
   padding: 0 6px;
   border: 1px solid transparent;
   border-radius: 6px;
-  font-size: 0.7rem;
+  font-size: 0.75rem;
   font-weight: 700;
   line-height: 1.6;
   white-space: nowrap;
@@ -57,4 +57,131 @@ input:focus-visible,
 select:focus-visible {
   outline: 2px solid var(--accent-line);
   outline-offset: 2px;
+}
+
+/* 알림 글: 한국어 낱말 중간(예: '주 / 세요')에서 줄이 바뀌지 않게. 휴대폰은 알림이 낮아야 해서(한 줄 높이) PC에만 둔다 */
+@media (min-width: 641px) {
+  .toast-message {
+    word-break: keep-all;
+    overflow-wrap: anywhere;
+  }
+}
+
+/* ---------- 쉽게 쓰기 (2026-12-02): 모두 참여 확정 · 접힌 줄 이름 · 모집 글 공유 · 캘린더에 넣기 · 할 일이 없을 때 ---------- */
+
+/* 참여 확정이 2건 이상이면 한 번에 */
+.confirm-all-button {
+  width: 100%;
+  min-height: 44px;
+  margin: 4px 0 8px;
+}
+
+/* 접힌 시간 줄: 직업 아이콘 옆에 이름 (아이콘만으로 줄이지 않는다) */
+.day-raid-stack-names {
+  min-width: 0;
+  color: var(--text-muted);
+  font-size: 0.8rem;
+  font-weight: 600;
+  line-height: 1.35;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+
+@media (min-width: 641px) {
+  /* PC: 참여 버튼이 줄 오른쪽 아래에 떠 있으니 그 자리를 비워 둔다 */
+  .day-raid-time-row:not(.expanded) .day-raid-time-head:has(.join-slot-button) .day-raid-stack-names {
+    padding-right: 54px;
+  }
+}
+
+/* 펼친 줄 · 시간대 상세: 사람이 모자란 시간의 모집 글 공유 */
+.slot-share-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 10px;
+  flex-wrap: wrap;
+  margin: 6px 0;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--bg-inset);
+}
+
+.slot-share-why {
+  color: var(--text-muted);
+  font-size: 0.85rem;
+  word-break: keep-all;
+}
+
+.slot-share-button {
+  min-height: 44px;
+  padding: 0 14px;
+  white-space: nowrap;
+}
+
+/* 내 이번 주 일정: 캘린더에 넣기 (제목 오른쪽). 제목은 한 줄로 둔다 */
+.my-week .my-head h2 {
+  white-space: nowrap;
+}
+
+.my-week-calendar {
+  flex: 0 0 auto;
+  width: auto;
+  margin-left: auto;
+  min-height: 44px;
+  padding: 0 14px;
+  white-space: nowrap;
+}
+
+/* 할 일이 없을 때 (휴대폰 홈): 사람이 모자란 시간 */
+.todo-suggest {
+  display: grid;
+  gap: 8px;
+}
+
+.todo-suggest-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 6px 6px 0;
+  border-top: 1px solid var(--line-faint);
+}
+
+.todo-suggest-slot {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 44px;
+  display: grid;
+  gap: 2px;
+  justify-items: start;
+  padding: 4px 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.todo-suggest-title {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+}
+
+.todo-suggest-sub {
+  color: var(--text-muted);
+  font-size: 0.8rem;
+}
+
+.todo-suggest-item .join-slot-button {
+  min-height: 44px;
+}
+
+/* 휴대폰 파티 탭: 레이드 · 공략 방식 고르기를 한 줄에 (파티 칸이 더 위에서 시작하게) */
+@media (max-width: 640px) {
+  .mobile-raid-select {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
 }

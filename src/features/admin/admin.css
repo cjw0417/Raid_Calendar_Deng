@@ -476,3 +476,93 @@
     justify-self: stretch;
   }
 }
+
+/* 건의함 (익명). 상태는 글자로 적고 색은 토큰만 쓴다 */
+.admin-suggestion-new {
+  margin-left: 8px;
+  padding: 1px 8px;
+  border-radius: 6px;
+  background: var(--accent-soft);
+  color: var(--accent-line);
+  font-size: 0.8rem;
+  font-weight: 700;
+  vertical-align: middle;
+}
+
+.admin-suggestion-list {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.admin-suggestion {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--bg-card);
+}
+
+.admin-suggestion.is-new {
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.admin-suggestion-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.admin-suggestion-status {
+  color: var(--text);
+  font-size: 0.85rem;
+  font-weight: 700;
+}
+
+.admin-suggestion.is-new .admin-suggestion-status {
+  color: var(--accent-line);
+}
+
+.admin-suggestion.is-done .admin-suggestion-status {
+  color: var(--ok);
+}
+
+.admin-suggestion-date {
+  color: var(--text-muted);
+  font-size: 0.8rem;
+}
+
+.admin-suggestion-body {
+  margin: 0;
+  color: var(--text);
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.admin-suggestions .admin-note {
+  margin: 0 0 8px;
+  color: var(--text-muted);
+  font-size: 0.9rem;
+  line-height: 1.5;
+  word-break: keep-all;
+}
+
+/* 상단 '관리자' 버튼의 새 건의 수 (title · aria-label에 '새 건의 N건'을 함께 적는다) */
+.admin-new-count {
+  display: inline-grid;
+  place-items: center;
+  min-width: 20px;
+  height: 20px;
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 0.75rem;
+  font-weight: 800;
+  line-height: 1;
+}

@@ -1,5 +1,5 @@
 // 여러 곳에서 쓰는 작은 화면 조각
-import { useEffect, useState } from 'react'
+import { Fragment, useEffect, useState } from 'react'
 import {
   getClassIconPath,
   getNextResetDate,
@@ -37,6 +37,13 @@ export function ModeBadge({ mode }) {
   const value = mode ?? '트라이'
 
   return <span className={`mode-badge ${value === '반숙이상' ? 'is-half' : 'is-try'}`}>{value}</span>
+}
+
+// '20/20 · 대기 3 · 리딩 가능 6'처럼 ' · '로 이은 글. 좁은 칸에서 줄이 바뀌어도 '대기 3' 같은 말 중간에서 끊기지 않게 한다.
+export function KeepParts({ text }) {
+  return String(text).split(' · ').map((part, index) => (
+    <Fragment key={index}>{index > 0 && ' · '}<span className="keep-part">{part}</span></Fragment>
+  ))
 }
 
 // 탭 옆 신청 인원 수. 0명이면 흐리게 보여 준다.

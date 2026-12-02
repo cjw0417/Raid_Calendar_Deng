@@ -61,21 +61,22 @@ const CHAPTERS = [
         </div>
         <div className="ug-card">
           <Pin n={6} />
-          <div className="ug-row"><strong>스케줄</strong><span className="ug-btn">☰ 메뉴</span></div>
+          <div className="ug-row"><strong>성역스케줄</strong><span className="ug-btn">☰ 메뉴</span></div>
         </div>
       </>
     ),
     steps: [
-      ['홈', '지금 할 일(참여 확정 · 준비 완료 · 클리어 · 일정 변경 알림)과 내 이번 주 일정이 한곳에 있어요. 일정을 누르면 그 시간으로 가요.'],
+      ['홈', '지금 할 일(참여 확정 · 준비 완료 · 클리어 · 일정 변경 알림)과 내 이번 주 일정이 한곳에 있어요. 일정을 누르면 그 시간으로 가요. 내 이번 주 일정의 캘린더에 넣기를 누르면 이번 주 레이드가 휴대폰 캘린더에 들어가고, 시작 30분 전에 캘린더가 알려 줘요.'],
       ['이번 주', '요일별로 누가 오는지 보고, 사람이 모인 시간에 바로 참여해요. 시간 줄을 누르면 인원과 버튼이 펼쳐져요.'],
       ['파티', '시간마다 A · B 파티가 어떻게 나뉘는지 봐요.'],
       ['신청', '레이드를 고르고 갈 수 있는 시간을 눌러 저장해요.'],
       ['인원', '이번 주에 클리어한 사람과, 레이드별로 누가 신청했는지 봐요.'],
-      ['메뉴', '사용 가이드, 비밀번호 변경, 부캐 관리, 로그아웃이 있어요.'],
+      ['메뉴', '사용 가이드, 건의하기, 비밀번호 변경, 부캐 관리, 로그아웃이 있어요.'],
     ],
     notes: [
-      'PC에서는 왼쪽에 신청, 가운데에 이번 주 현황 · 파티 표, 오른쪽에 지금 할 일 · 내 이번 주 일정 · 시간대 상세가 함께 보여요. 사용 가이드는 왼쪽 위 앱 이름 옆에 있어요.',
+      'PC에서는 왼쪽에 신청, 가운데에 이번 주 현황 · 파티 표, 오른쪽에 지금 할 일 · 내 이번 주 일정 · 시간대 상세가 함께 보여요. 사용 가이드와 건의하기는 왼쪽 위 앱 이름 옆에 있어요.',
       '휴대폰은 이번 주에 이미 신청했다면 홈에서, 아직 신청이 없으면 신청 화면에서 시작해요.',
+      '휴대폰 홈에 지금 할 일이 없으면 사람이 모자란 시간이 두 곳까지 나와요. 그 자리에서 + 참여를 누를 수 있어요.',
       '준비 확인이 시작됐거나 레이드가 진행 중이면, 홈이 아닌 탭에서도 화면 맨 위에 그 레이드의 버튼이 떠요.',
     ],
   },
@@ -152,12 +153,16 @@ const CHAPTERS = [
           <span className="ug-caption">무스펠 보통</span>
           <div className="ug-line">
             <Pin n={3} />
-            <span><ModeBadge mode="트라이" /> <strong>21:00</strong> <span className="ug-ok">9/10</span> ▾</span>
+            <span><ModeBadge mode="트라이" /> <strong>21:00</strong> <span className="ug-ok">9/10</span> ▾ <span className="ug-muted">새벽바람, 달빛검 외 7명</span></span>
             <span className="ug-chip is-me">내 시간</span>
           </div>
           <div className="ug-line">
             <span><ModeBadge mode="반숙이상" /> <strong>22:00</strong> 4/10 · <span className="ug-muted">리더 없음</span></span>
             <span className="ug-btn is-join"><Pin n={4} />+ 참여</span>
+          </div>
+          <div className="ug-line">
+            <span className="ug-muted">6명 더 있으면 출발할 수 있어요 · 리더 없음</span>
+            <span className="ug-btn"><Pin n={6} />모집 글 공유</span>
           </div>
         </div>
       </>
@@ -165,9 +170,10 @@ const CHAPTERS = [
     steps: [
       ['추천 시간', '사람이 많이 모인 시간 세 곳이에요. 정원이 차고 리딩 가능한 사람이 있으면 출발 가능으로 나와요. 누르면 그 시간으로 이동해요.'],
       ['요일', '보고 싶은 요일을 눌러요. 지난 요일은 접혀 있어요.'],
-      ['시간 줄', '같은 레이드 · 난이도끼리 묶여 있고, 줄 앞에 트라이 · 반숙이상이 적혀 있어요. 시간과 인원이 보이고, 누르면 펼쳐져서 누가 신청했는지, 누가 리딩 가능한지 보여요.'],
+      ['시간 줄', '같은 레이드 · 난이도끼리 묶여 있고, 줄 앞에 트라이 · 반숙이상이 적혀 있어요. 접혀 있어도 시간 · 인원과 이름 두 명(외 몇 명)이 보이고, 누르면 펼쳐져서 누가 신청했는지, 누가 리딩 가능한지 다 보여요.'],
       ['+ 참여', '누르면 그 시간에 바로 신청돼요. 잘못 눌렀으면 곧바로 뜨는 알림에서 취소를 눌러요.'],
       ['내 레이드만', '내가 신청한 시간만 골라서 봐요.'],
+      ['모집 글 공유', '사람이나 리더가 모자란 시간을 펼치면 나와요. 휴대폰은 공유 창이 열려 디스코드를 고르면 되고, PC는 글이 복사돼서 디스코드 채팅에 붙여 넣으면 돼요. 글 속 링크를 누른 사람은 그 시간이 펼쳐진 화면으로 바로 와요.'],
     ],
     notes: [
       '시간마다 먼저 신청한 10명이 1공대, 그다음 10명이 2공대예요. 2공대까지 다 차면 대기이고, 버튼이 + 대기로 바뀌어요. 앞사람이 빠지면 순서대로 올라가요.',
@@ -184,16 +190,18 @@ const CHAPTERS = [
       <>
         <div className="ug-card is-alert">
           <Pin n={1} />
-          <strong>참여 확정이 필요해요 <span className="ug-warn">1건</span></strong>
+          <strong>참여 확정이 필요해요 <span className="ug-warn">2건</span></strong>
+          <span className="ug-btn is-primary is-wide"><Pin n={6} />2건 모두 참여 확정</span>
           <span>토 21:00 무스펠 보통 · 트라이 · <span className="ug-warn">목 24:00까지</span></span>
           <div className="ug-btns">
             <span className="ug-btn is-primary"><Pin n={2} />참여 확정</span>
             <span className="ug-btn"><Pin n={3} />일정 변경</span>
           </div>
+          <span>토 22:00 비탄의 설원 보통 · 반숙이상 · <span className="ug-warn">목 24:00까지</span></span>
         </div>
         <div className="ug-card">
           <Pin n={4} />
-          <span className="ug-caption">21:00 · 확정 2/3</span>
+          <span className="ug-caption">21:00 · 참여 확정 2/3</span>
           <Person className="수호성" name="새벽바람"><span className="ug-chip is-ok">확정</span></Person>
           <Person className="검성" name="달빛검"><span className="ug-chip is-ok">확정</span></Person>
           <Person className="치유성" name="은하치유"><span className="ug-chip">미확정</span></Person>
@@ -210,6 +218,7 @@ const CHAPTERS = [
       ['일정 변경', '다른 시간에 가게 됐거나 못 가게 됐으면 눌러요. 그 시간 신청에서 빠지고 대기자가 올라와요. 잘못 눌렀으면 알림의 되돌리기를 눌러요.'],
       ['확정 · 미확정', '명단에서 누가 확정했는지 보여요. 확정하지 않아도 자리는 그대로이고 미확정으로만 보여요.'],
       ['일정 변경 줄', '일정 변경으로 빠진 사람의 이름이 그 시간에 남아서, 누가 빠졌는지 알 수 있어요.'],
+      ['모두 참여 확정', '확정할 시간이 2건 이상이면 나와요. 한 번에 모두 확정해요. 하나만 확정하려면 그 줄의 참여 확정을 눌러요.'],
     ],
     notes: [
       '확정은 레이드 이틀 전 13시부터 전날 0시까지 받아요. 예를 들어 토요일 레이드는 목요일 13시부터 목요일 밤 12시까지예요.',
@@ -227,11 +236,11 @@ const CHAPTERS = [
       <>
         <div className="ug-card">
           <strong>토요일 21:00 · 무스펠 보통 트라이</strong>
-          <span className="ug-muted">40분 후 · 9/10 · 리딩 2명</span>
+          <span className="ug-muted">40분 후 · 9/10 · 리딩 가능 2명</span>
           <span className="ug-btn is-primary"><Pin n={1} />📣 준비 확인</span>
         </div>
         <div className="ug-card">
-          <div className="ug-row"><span className="ug-warn">준비 3/9</span><span className="ug-btn is-primary"><Pin n={2} />✓ 준비 완료</span></div>
+          <div className="ug-row"><span className="ug-warn">준비 3/9명</span><span className="ug-btn is-primary"><Pin n={2} />✓ 준비 완료</span></div>
           <span className="ug-muted">아직 6명 · 달빛검, 은하치유 …</span>
         </div>
         <div className="ug-card">
@@ -267,7 +276,7 @@ const CHAPTERS = [
         <div className="ug-card">
           <span className="ug-caption">비탄의 설원 · 무스펠</span>
           <div className="ug-row">
-            <span className="ug-ok">전원 준비 10/10</span>
+            <span className="ug-ok">전원 준비 10/10명</span>
             <span className="ug-btns"><span className="ug-muted">클리어</span><span className="ug-btn is-round"><Pin n={1} />○</span><span className="ug-btn is-round">✕</span></span>
           </div>
         </div>
@@ -308,7 +317,7 @@ const CHAPTERS = [
           <div className="ug-btns"><span className="ug-caption">공략 방식</span><span className="ug-chip is-me">트라이 12</span><span className="ug-chip">반숙이상 0</span></div>
         </div>
         <div className="ug-card">
-          <div className="ug-row"><span><strong>21:00</strong> <span className="ug-ok">10/10 +2</span></span><span className="ug-btn is-join"><Pin n={4} />⇄ 배치</span></div>
+          <div className="ug-row"><span><strong>21:00</strong> <span className="ug-ok">10/10 · 대기 2</span></span><span className="ug-btn is-join"><Pin n={4} />⇄ 배치</span></div>
           <div className="ug-cols">
             <div>
               <span className="ug-caption"><Pin n={2} />1공대 A</span>
@@ -328,7 +337,7 @@ const CHAPTERS = [
       </>
     ),
     steps: [
-      ['레이드 고르기', '레이드 · 난이도를 고르고, 그 아래 줄에서 공략 방식(트라이 · 반숙이상)을 골라요. 옆의 숫자는 신청한 사람 수예요.'],
+      ['레이드 고르기', '레이드 · 난이도를 고르고 공략 방식(트라이 · 반숙이상)을 골라요. PC는 공략 방식이 그 아래 줄에, 휴대폰은 같은 줄 오른쪽에 있어요. 레이드 옆의 숫자는 신청한 사람 수예요.'],
       ['A · B 파티', '한 공대는 5명씩 A · B 두 파티예요. 리딩 가능한 사람과 치유성을 양쪽에 나누고, 전투력이 비슷해지도록 자동으로 나눠요.'],
       ['리딩 표시', '이름 옆의 빨간 동그라미가 리딩 가능한 사람이에요.'],
       ['배치', '그 시간에 리딩 가능으로 신청한 사람에게만 보여요. 누른 뒤 사람을 다른 공대, A · B, 대기로 옮기고 완료를 누르면 모두에게 같은 배치로 보여요.'],
@@ -378,6 +387,7 @@ const FAQ = [
   ['잘못 눌렀어요.', '참여, 일정 변경, 삭제, +1 클리어는 누른 직후 뜨는 알림에서 되돌리기(취소)를 누르면 돼요. 알림은 8초쯤 떠 있어요.'],
   ['저장했는데 파티 표에 안 보여요.', '저장하기를 눌렀는지, 파티 탭에서 같은 레이드 · 난이도 · 공략 방식을 골랐는지 확인해 주세요.'],
   ['지난주와 똑같이 신청하고 싶어요.', '수요일 리셋 뒤 신청 탭 위쪽에 지난 신청 불러오기가 떠요. 다시 등록할 신청을 골라 불러오면 돼요.'],
+  ['관리자에게 건의하고 싶어요.', '휴대폰은 메뉴(☰), PC는 왼쪽 위의 건의하기에서 보내요. 이름은 남지 않아서 관리자도 누가 썼는지 몰라요. 보낸 건의가 읽음 · 반영함 · 안 하기로 함 중 어떻게 됐는지는 그 기기의 건의하기 아래 내 건의에서 봐요. (다른 기기에서는 안 보여요)'],
   ['앱처럼 쓰고 싶어요.', '휴대폰 브라우저 메뉴의 홈 화면에 추가를 누르면 아이콘이 생기고 앱처럼 열려요.'],
   ['직접 누르기 어려워요. 비밀번호와 찾기 답도 다 잊었어요.', '관리자(조댕)에게 부탁하면 대신 신청 · 빼기 · 옮기기, 참여 확정 · 일정 변경 · 준비 완료, 비밀번호 초기화를 해 줘요. 직접 누른 것과 똑같이 처리돼요.'],
 ]

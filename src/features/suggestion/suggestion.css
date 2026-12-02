@@ -1,0 +1,172 @@
+/* 건의하기 창. 색은 토큰만 쓴다. 휴대폰 본문 15px 이상, 보조 12px 이상, 누르는 칸 44px 이상 */
+.suggestion-modal {
+  width: min(520px, calc(100vw - 24px));
+  max-height: calc(100dvh - 32px);
+  overflow-y: auto;
+  display: grid;
+  gap: 10px;
+}
+
+.suggestion-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.suggestion-head h3 {
+  margin: 0;
+  white-space: nowrap;
+  color: var(--text);
+}
+
+/* 휴대폰에서 버튼이 줄 전체로 늘어나지 않게 (App.css의 모바일 버튼 규칙보다 구체적으로) */
+.suggestion-modal .suggestion-close {
+  flex: 0 0 auto;
+  width: auto;
+  min-height: 44px;
+  padding: 0 16px;
+}
+
+.suggestion-modal .suggestion-desc,
+.suggestion-modal .suggestion-mine-hint {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 0.95rem;
+  line-height: 1.55;
+  word-break: keep-all;
+}
+
+.suggestion-desc strong {
+  color: var(--text);
+}
+
+/* 아이폰 Safari는 16px보다 작은 입력칸을 누르면 화면을 확대한다 */
+.suggestion-input {
+  width: 100%;
+  min-height: 140px;
+  box-sizing: border-box;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg-input);
+  color: var(--text);
+  font: inherit;
+  font-size: 16px;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.suggestion-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.suggestion-count {
+  white-space: nowrap;
+  color: var(--text-muted);
+  font-size: 0.8rem;
+}
+
+.suggestion-modal .suggestion-send {
+  flex: 0 0 auto;
+  width: auto;
+  min-width: 120px;
+  min-height: 44px;
+  padding: 0 22px;
+}
+
+.suggestion-modal .suggestion-error,
+.suggestion-modal .suggestion-notice {
+  margin: 0;
+  font-size: 0.95rem;
+  word-break: keep-all;
+}
+
+.suggestion-modal .suggestion-error {
+  color: var(--bad);
+}
+
+.suggestion-modal .suggestion-notice {
+  color: var(--ok);
+}
+
+.suggestion-mine {
+  display: grid;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line-faint);
+}
+
+.suggestion-mine h4 {
+  margin: 0;
+  color: var(--text);
+  font-size: 1rem;
+}
+
+.suggestion-modal .suggestion-empty {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 0.9rem;
+}
+
+.suggestion-list {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.suggestion-item {
+  display: grid;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--bg-card);
+}
+
+.suggestion-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+/* 상태는 색과 글자를 함께 쓴다 */
+.suggestion-status {
+  padding: 1px 8px;
+  border-radius: 6px;
+  background: var(--bg-control);
+  color: var(--text);
+  font-size: 0.8rem;
+  font-weight: 700;
+}
+
+.suggestion-status.is-new {
+  color: var(--accent-line);
+}
+
+.suggestion-status.is-done {
+  color: var(--ok);
+}
+
+.suggestion-status.is-declined {
+  color: var(--text-muted);
+}
+
+.suggestion-date {
+  color: var(--text-muted);
+  font-size: 0.8rem;
+}
+
+.suggestion-modal .suggestion-body {
+  margin: 0;
+  color: var(--text);
+  font-size: 0.95rem;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

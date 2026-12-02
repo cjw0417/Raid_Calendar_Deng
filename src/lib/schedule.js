@@ -202,7 +202,7 @@ export function arrangeSlot(people, fullSize = RAID_FULL_SIZE, layout = null) {
 export function formatArrangementHeadcount(arrangement, fullSize = RAID_FULL_SIZE) {
   const rosterCount = arrangement.groups.reduce((total, group) => total + group.members.length, 0)
   const waitingCount = arrangement.waiting.length
-  return `${rosterCount}/${fullSize * arrangement.groups.length}${waitingCount > 0 ? ` +${waitingCount}` : ''}`
+  return `${rosterCount}/${fullSize * arrangement.groups.length}${waitingCount > 0 ? ` · 대기 ${waitingCount}` : ''}`
 }
 
 // 그 공대의 인원 (party: 1 | 2)
@@ -490,6 +490,24 @@ export function getUpcomingRaidMessage(raid) {
 
 // 요일별 신청 현황에서 접힌 시간 줄에 미리 보여줄 직업 아이콘 수
 export const SUMMARY_ICON_PREVIEW_LIMIT = 4
+// 접힌 시간 줄에 이름을 몇 명까지 적을지 (나머지는 '외 N명')
+export const STACK_NAME_LIMIT = 2
+
+// 모집 글 링크의 ?slot=주 시작|요일|시간|레이드|난이도|방식 을 읽는다. 없거나 모양이 틀리면 null.
+export function parseSharedSlot(search) {
+  try {
+    const value = new URLSearchParams(search).get('slot')
+    const [weekStart, day, time, raidName, difficulty, mode] = String(value ?? '').split('|')
+
+    if (!weekStart || !weekdayNames.includes(day) || !/^\d{2}:\d{2}$/.test(time ?? '') || !raidName || !difficulty || !mode) {
+      return null
+    }
+
+    return { weekStart, day, time, raidName, difficulty, mode }
+  } catch {
+    return null
+  }
+}
 
 // 한 파티 인원
 export const PARTY_SIZE = 5
@@ -841,7 +859,7 @@ export function formatTimeLabel(time) {
 export function formatHeadcount(count, fullSize = RAID_FULL_SIZE) {
   const capacity = fullSize * Math.min(MAX_PARTIES, Math.max(1, Math.ceil(count / fullSize)))
   const overflow = count - capacity
-  return `${Math.min(count, capacity)}/${capacity}${overflow > 0 ? ` +${overflow}` : ''}`
+  return `${Math.min(count, capacity)}/${capacity}${overflow > 0 ? ` · 대기 ${overflow}` : ''}`
 }
 
 export function buildEmptyDayTimeSelection() {

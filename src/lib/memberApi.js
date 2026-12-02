@@ -57,10 +57,33 @@ const resultMessages = {
   alt_time_conflict: '부캐가 이번 주에 본캐 · 다른 부캐와 같은 레이드를 같은 시간에 신청했어요. 겹치는 신청을 먼저 지워 주세요.',
   not_admin: '관리자만 할 수 있어요. 관리자 목록을 확인해 주세요.',
   not_alt: '본캐에 연결된 부캐가 아니에요.',
+  too_short: '건의는 5글자 이상 적어 주세요.',
+  too_long: '건의는 1000글자까지 적을 수 있어요.',
+  daily_limit: '오늘은 건의가 많이 와서 더 받지 못해요. 내일 다시 보내 주세요.',
+  not_found: '이미 지워진 건의예요.',
 }
 
 export function describeAuthResult(result) {
-  return resultMessages[result] ?? `알 수 없는 오류가 났어요. (${result})`
+  return resultMessages[result] ?? `새로고침한 뒤 다시 해 주세요. 계속 안 되면 관리자에게 이 문구를 보여 주세요. (코드 ${result})`
+}
+
+// 요청이 실패했을 때(인터넷 끊김 · 서버 오류) 보여 줄 문장. 서버의 영어 원문은 보여 주지 않고 콘솔에만 남긴다.
+// 관리자가 원인을 찾을 수 있게 서버가 준 오류 코드가 있으면 끝에 붙인다.
+export function describeError(error) {
+  console.error(error)
+  const text = String(error?.message ?? error ?? '')
+
+  if ((typeof navigator !== 'undefined' && navigator.onLine === false)
+    || /failed to fetch|networkerror|network request failed|load failed|fetch failed/i.test(text)) {
+    return '인터넷 연결이 끊긴 것 같아요. 연결을 확인하고 다시 눌러 주세요.'
+  }
+
+  if (/timeout|timed out|aborted/i.test(text)) {
+    return '서버 응답이 늦어요. 잠시 뒤 다시 눌러 주세요.'
+  }
+
+  const code = typeof error?.code === 'string' && error.code ? ` (코드 ${error.code})` : ''
+  return `잠시 뒤 다시 눌러 주세요. 계속 안 되면 관리자에게 이 문구를 보여 주세요.${code}`
 }
 
 // 찾기 답 비교용: 공백을 없애고 소문자로 맞춘다. (DB의 _normalize_hint_answer와 같은 규칙)
@@ -486,4 +509,114 @@ export function saveSlotLayout(nickname, password, slot, layout) {
     p_mode: slot.mode,
     p_layout: layout,
   })
+}
+
+// ---------- 건의함 (supabase_suggestions.sql, 익명) ----------
+// DB에는 이름을 저장하지 않는다. 보낼 때 이 기기가 무작위 열쇠를 만들어 함께 보내고, 열쇠는 이 기기에만 남긴다.
+// '내 건의'는 이 기기에 남은 열쇠로 찾으므로, 다른 기기에서는 보이지 않는다.
+const SUGGESTION_KEYS_KEY = 'raid-calendar-suggestion-keys-v1'
+// 로컬 모드(Supabase 없음)에서 건의를 두는 곳
+const LOCAL_SUGGESTIONS_KEY = 'raid-calendar-suggestions-v1'
+export const SUGGESTION_MAX_LENGTH = 1000
+
+function readJson(key, fallback) {
+  try {
+    return JSON.parse(localStorage.getItem(key) ?? 'null') ?? fallback
+  } catch {
+    return fallback
+  }
+}
+
+// 이 기기에서 그 닉네임으로 보낸 건의의 열쇠 (최근 50개)
+function readSuggestionKeys(nickname) {
+  const keys = readJson(SUGGESTION_KEYS_KEY, {})[nickname]
+  return Array.isArray(keys) ? keys.slice(-50) : []
+}
+
+function addSuggestionKey(nickname, key) {
+  const all = readJson(SUGGESTION_KEYS_KEY, {})
+  all[nickname] = [...(Array.isArray(all[nickname]) ? all[nickname] : []), key].slice(-50)
+  localStorage.setItem(SUGGESTION_KEYS_KEY, JSON.stringify(all))
+}
+
+function newSuggestionKey() {
+  return [...crypto.getRandomValues(new Uint8Array(16))].map((byte) => byte.toString(16).padStart(2, '0')).join('')
+}
+
+function todayKey() {
+  const now = new Date()
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
+}
+
+const toSuggestion = (item) => ({ id: item.id, body: item.body, status: item.status, createdOn: item.created_on ?? item.createdOn })
+
+// 건의 보내기. 반환값: { suggestion } 또는 { error }
+export async function submitSuggestion(nickname, password, body) {
+  const key = newSuggestionKey()
+  const text = String(body ?? '').trim()
+  let result
+
+  if (supabase) {
+    result = await callRpc('member_submit_suggestion', { p_nickname: nickname, p_password: password, p_body: text, p_owner_key: key })
+  } else if (text.length < 5) {
+    result = { error: 'too_short' }
+  } else if (text.length > SUGGESTION_MAX_LENGTH) {
+    result = { error: 'too_long' }
+  } else {
+    const list = readJson(LOCAL_SUGGESTIONS_KEY, [])
+    const item = { id: (list.at(-1)?.id ?? 0) + 1, body: text, ownerKey: key, status: 'new', createdOn: todayKey() }
+    localStorage.setItem(LOCAL_SUGGESTIONS_KEY, JSON.stringify([...list, item]))
+    result = { suggestion: item }
+  }
+
+  if (result?.suggestion) {
+    addSuggestionKey(nickname, key)
+    return { suggestion: toSuggestion(result.suggestion) }
+  }
+
+  return result
+}
+
+// 이 기기에서 보낸 내 건의 (최근 순). 반환값: { suggestions } 또는 { error }
+export async function fetchMySuggestions(nickname) {
+  const keys = readSuggestionKeys(nickname)
+
+  if (keys.length === 0) {
+    return { suggestions: [] }
+  }
+
+  if (!supabase) {
+    return { suggestions: readJson(LOCAL_SUGGESTIONS_KEY, []).filter((item) => keys.includes(item.ownerKey)).reverse().map(toSuggestion) }
+  }
+
+  const result = await callRpc('member_my_suggestions', { p_owner_keys: keys })
+  return result?.suggestions ? { suggestions: result.suggestions.map(toSuggestion) } : result
+}
+
+// 건의함 (관리자). markRead면 돌려준 뒤 새 건의를 읽음으로 바꾼다. 반환값: { suggestions } 또는 { error }
+export async function fetchAdminSuggestions(adminNickname, adminPassword, markRead = false) {
+  if (!supabase) {
+    const list = readJson(LOCAL_SUGGESTIONS_KEY, [])
+
+    if (markRead) {
+      localStorage.setItem(LOCAL_SUGGESTIONS_KEY, JSON.stringify(list.map((item) => (item.status === 'new' ? { ...item, status: 'read' } : item))))
+    }
+
+    return { suggestions: [...list].reverse().map(toSuggestion) }
+  }
+
+  const result = await callRpc('admin_suggestions', { p_admin_nickname: adminNickname, p_admin_password: adminPassword, p_mark_read: markRead })
+  return result?.suggestions ? { suggestions: result.suggestions.map(toSuggestion) } : result
+}
+
+// 건의 상태 바꾸기 · 지우기 (관리자). status: 'read' | 'done' | 'declined' | 'delete'. 반환값: { ok } 또는 { error }
+export async function setAdminSuggestion(adminNickname, adminPassword, id, status) {
+  if (!supabase) {
+    const list = readJson(LOCAL_SUGGESTIONS_KEY, [])
+    const next = status === 'delete' ? list.filter((item) => item.id !== id) : list.map((item) => (item.id === id ? { ...item, status } : item))
+    localStorage.setItem(LOCAL_SUGGESTIONS_KEY, JSON.stringify(next))
+    return { ok: true }
+  }
+
+  return callRpc('admin_set_suggestion', { p_admin_nickname: adminNickname, p_admin_password: adminPassword, p_id: id, p_status: status })
 }

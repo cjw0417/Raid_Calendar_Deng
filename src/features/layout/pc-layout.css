@@ -416,7 +416,7 @@
 .slot-stages.is-inline > * {
   padding-top: 4px;
   border-top-width: 3px;
-  font-size: 0.7rem;
+  font-size: 0.75rem;
 }
 
 /* 오른쪽 칸 안의 시간 줄은 항상 펼쳐져 있어서 접는 화살표를 숨기고, 이름 목록은 아래의 공대 · A/B 배치가 대신한다 */
@@ -538,6 +538,24 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* ' · '로 이은 글은 말 중간이 아니라 ' · ' 앞에서만 줄이 바뀐다 (KeepParts) */
+.keep-part {
+  white-space: nowrap;
+}
+
+/* 파티 표 칸: '20/20 · 대기 3'이 좁으면 두 줄로 (잘리지 않게) */
+.party-compact-cell {
+  white-space: normal;
+  line-height: 1.25;
+  text-align: center;
+}
+
+/* 추천 레이드 카드: 인원 · 리딩 가능 수가 '…'로 잘리지 않게 두 줄까지 쓴다 */
+.recommend-card .recommend-meta {
+  white-space: normal;
+  overflow: visible;
+}
+
 /* 같은 레이드 · 난이도 묶음: 제목 아래에 트라이 · 반숙이상 칸이 이어진다 */
 .week-compact-bundle {
   display: grid;
@@ -551,7 +569,7 @@
 
 .week-compact-bundle-title {
   color: var(--text);
-  font-size: 0.74rem;
+  font-size: 0.75rem;
   font-weight: 700;
   line-height: 1.35;
   word-break: keep-all;
@@ -574,16 +592,17 @@
 
 .week-compact-warn {
   color: var(--text-muted);
-  font-size: 0.72rem;
+  font-size: 0.75rem;
 }
 
 .week-compact-mine {
   margin-top: 3px;
+  white-space: nowrap;
   padding: 0 6px;
   border-radius: 6px;
   background: var(--accent-soft);
   color: var(--accent-line);
-  font-size: 0.72rem;
+  font-size: 0.75rem;
   font-weight: 700;
 }
 

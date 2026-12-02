@@ -3,7 +3,7 @@
 // 처리는 그 사람이 직접 누를 때와 같은 함수 · 규칙으로 하고(App의 adminActions), DB가 관리자 비밀번호를 다시 확인한다.
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ModeBadge } from '../../components/common'
-import { describeAuthResult } from '../../lib/memberApi'
+import { describeAuthResult, describeError } from '../../lib/memberApi'
 import {
   classOptions,
   formatTimeLabel,
@@ -15,6 +15,7 @@ import {
   timeSlots,
   weekdayNames,
 } from '../../lib/schedule'
+import { formatSuggestionDate } from '../suggestion/suggestionText'
 import './admin.css'
 
 const getSlotKey = (slot) => `${slot.raidName}|${slot.difficulty}|${slot.mode}|${slot.day}|${slot.time}`
@@ -183,9 +184,9 @@ function getLogError(item) {
 }
 
 // onDelete(ids): 기록 지우기 (ids가 null이면 이번 주 기록 모두). 지우기 전에 한 번 묻는다. (지우면 되돌릴 수 없어서)
-function ActionLog({ log, onReload, onDelete, isDeleting }) {
-  const confirmDelete = (message, ids) => {
-    if (window.confirm(message)) {
+function ActionLog({ log, onReload, onDelete, isDeleting, confirm }) {
+  const confirmDelete = async (title, message, ids) => {
+    if (await confirm({ title, message, confirmLabel: '지우기' })) {
       onDelete(ids)
     }
   }
@@ -202,7 +203,7 @@ function ActionLog({ log, onReload, onDelete, isDeleting }) {
                 type="button"
                 className="admin-button is-danger admin-log-clear"
                 disabled={isDeleting}
-                onClick={() => confirmDelete(`이번 주 관리 기록 ${log.actions.length}건을 모두 지울까요?\n지운 기록은 되돌릴 수 없어요.`, null)}
+                onClick={() => confirmDelete(`이번 주 관리 기록 ${log.actions.length}건을 모두 지울까요?`, '지운 기록은 되돌릴 수 없어요.', null)}
               >
                 모두 지우기
               </button>
@@ -232,7 +233,7 @@ function ActionLog({ log, onReload, onDelete, isDeleting }) {
                   className="admin-button admin-log-delete"
                   disabled={isDeleting}
                   aria-label={`${item.target_nickname} · ${text} 기록 지우기`}
-                  onClick={() => confirmDelete(`이 기록을 지울까요?\n${item.target_nickname} · ${text}\n지운 기록은 되돌릴 수 없어요.`, [item.id])}
+                  onClick={() => confirmDelete('이 기록을 지울까요?', `${item.target_nickname} · ${text}\n지운 기록은 되돌릴 수 없어요.`, [item.id])}
                 >
                   지우기
                 </button>
@@ -450,7 +451,108 @@ function SignupForm({ person, busy, todayName, actions }) {
   )
 }
 
-export default function AdminPanel({ people, getPerson, actions: rawActions, loadLog, deleteLog, busy, isShared, todayName, onClose }) {
+// 건의함 (익명). 처음에는 접어 두고 '건의 보기'를 누르면 불러온다. 그때 새 건의는 읽음으로 바뀐다(쓴 사람에게도 읽음으로 보인다).
+// load(markRead) → { suggestions } | { error }, setStatus(id, status) → { ok } | { error }, onRead(): 새 건의 수를 0으로
+const ADMIN_SUGGESTION_LABELS = { new: '새 건의', read: '읽음', done: '반영함', declined: '안 하기로 함' }
+
+function SuggestionBox({ newCount, load, setStatus, onRead, confirm }) {
+  // { state: 'closed' | 'loading' | 'ready' | 'error', items, message }
+  const [box, setBox] = useState({ state: 'closed', items: [], message: '' })
+  const [busyId, setBusyId] = useState(null)
+
+  const open = async () => {
+    setBox({ state: 'loading', items: [], message: '' })
+
+    try {
+      const result = await load(true)
+
+      if (result?.suggestions) {
+        setBox({ state: 'ready', items: result.suggestions, message: '' })
+        onRead()
+      } else {
+        setBox({ state: 'error', items: [], message: describeAuthResult(result?.error) })
+      }
+    } catch (error) {
+      setBox({ state: 'error', items: [], message: `건의함을 불러오지 못했어요. ${describeError(error)}` })
+    }
+  }
+
+  const change = async (item, status) => {
+    if (status === 'delete' && !(await confirm({
+      title: '이 건의를 지울까요?',
+      message: `${item.body.length > 80 ? `${item.body.slice(0, 80)}…` : item.body}\n지운 건의는 되돌릴 수 없고, 쓴 사람의 내 건의에서도 사라져요.`,
+      confirmLabel: '지우기',
+    }))) {
+      return
+    }
+
+    setBusyId(item.id)
+
+    try {
+      const result = await setStatus(item.id, status)
+
+      if (result?.error) {
+        setBox((prev) => ({ ...prev, message: describeAuthResult(result.error) }))
+        return
+      }
+
+      setBox((prev) => ({
+        ...prev,
+        message: '',
+        items: status === 'delete' ? prev.items.filter((other) => other.id !== item.id) : prev.items.map((other) => (other.id === item.id ? { ...other, status } : other)),
+      }))
+    } catch (error) {
+      setBox((prev) => ({ ...prev, message: `바꾸지 못했어요. ${describeError(error)}` }))
+    } finally {
+      setBusyId(null)
+    }
+  }
+
+  return (
+    <section className="admin-section admin-suggestions" aria-labelledby="admin-suggestion-title">
+      <div className="admin-section-head">
+        <h3 id="admin-suggestion-title">
+          건의함
+          {newCount > 0 && <span className="admin-suggestion-new">새 건의 {newCount}건</span>}
+        </h3>
+        <div className="admin-slot-actions">
+          <button type="button" className="admin-button" disabled={box.state === 'loading'} onClick={open}>
+            {box.state === 'closed' ? '건의 보기' : '다시 불러오기'}
+          </button>
+        </div>
+      </div>
+      <p className="admin-note">이름 없이 온 건의예요. 관리자도 누가 썼는지 알 수 없어요. 열면 새 건의는 읽음으로 바뀌고, 쓴 사람의 내 건의에도 그렇게 보여요.</p>
+      {box.state === 'loading' && <p className="admin-empty">불러오는 중…</p>}
+      {box.message && <p className="admin-empty" role="alert">{box.message}</p>}
+      {box.state === 'ready' && box.items.length === 0 && <p className="admin-empty">아직 온 건의가 없어요.</p>}
+      {box.state === 'ready' && box.items.length > 0 && (
+        <ul className="admin-suggestion-list">
+          {box.items.map((item) => (
+            <li key={item.id} className={`admin-suggestion is-${item.status}`}>
+              <div className="admin-suggestion-head">
+                <span className="admin-suggestion-status">{ADMIN_SUGGESTION_LABELS[item.status] ?? item.status}</span>
+                <span className="admin-suggestion-date">{formatSuggestionDate(item.createdOn)}</span>
+              </div>
+              <p className="admin-suggestion-body">{item.body}</p>
+              <div className="admin-slot-actions">
+                <button type="button" className="admin-button is-primary" aria-pressed={item.status === 'done'} disabled={busyId === item.id || item.status === 'done'} onClick={() => change(item, 'done')}>반영함</button>
+                <button type="button" className="admin-button" aria-pressed={item.status === 'declined'} disabled={busyId === item.id || item.status === 'declined'} onClick={() => change(item, 'declined')}>안 하기로 함</button>
+                {(item.status === 'done' || item.status === 'declined') && (
+                  <button type="button" className="admin-button" disabled={busyId === item.id} onClick={() => change(item, 'read')}>읽음으로 되돌리기</button>
+                )}
+                <button type="button" className="admin-button is-danger admin-suggestion-delete" disabled={busyId === item.id} onClick={() => change(item, 'delete')}>지우기</button>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  )
+}
+
+// confirm: 앱 안 확인창을 띄우는 함수 ({ title, message, confirmLabel } → true | false)
+// suggestions: { newCount, load, setStatus, onRead } 건의함 (관리자 기록 바로 위)
+export default function AdminPanel({ people, getPerson, actions: rawActions, loadLog, deleteLog, busy, isShared, todayName, onClose, confirm, suggestions }) {
   const [query, setQuery] = useState('')
   const [selected, setSelected] = useState('')
   // 이번 주 관리 기록: { state: 'loading' | 'ready' | 'local' | 'error', actions, message, deleteError }
@@ -476,7 +578,7 @@ export default function AdminPanel({ people, getPerson, actions: rawActions, loa
         result = await loadLogRef.current()
       } catch (error) {
         if (!isCancelled) {
-          setLog((prev) => ({ ...prev, state: 'error', message: `(${error.message})` }))
+          setLog((prev) => ({ ...prev, state: 'error', message: describeError(error) }))
         }
         return
       }
@@ -511,7 +613,7 @@ export default function AdminPanel({ people, getPerson, actions: rawActions, loa
     try {
       result = await deleteLog(ids)
     } catch (error) {
-      setLog((prev) => ({ ...prev, deleteError: `(${error.message})` }))
+      setLog((prev) => ({ ...prev, deleteError: describeError(error) }))
       return
     } finally {
       setIsDeletingLog(false)
@@ -553,8 +655,8 @@ export default function AdminPanel({ people, getPerson, actions: rawActions, loa
     setTimeout(() => detailRef.current?.scrollIntoView({ block: 'start', behavior: 'smooth' }), 0)
   }
 
-  const confirmThen = (message, task) => {
-    if (window.confirm(message)) {
+  const confirmThen = async (title, message, confirmLabel, task) => {
+    if (await confirm({ title, message, confirmLabel })) {
       task()
     }
   }
@@ -625,7 +727,7 @@ export default function AdminPanel({ people, getPerson, actions: rawActions, loa
                     type="button"
                     className="admin-button is-danger admin-remove-all"
                     disabled={busy}
-                    onClick={() => confirmThen(`${person.nickname}의 이번 주 신청을 모두 뺄까요?\n(되돌릴 수 없어요)`, () => actions.removeAll(person.nickname))}
+                    onClick={() => confirmThen(`${person.nickname}의 이번 주 신청을 모두 뺄까요?`, '되돌릴 수 없어요.', '모두 빼기', () => actions.removeAll(person.nickname))}
                   >
                     {person.nickname}의 이번 주 신청 모두 빼기
                   </button>
@@ -681,7 +783,7 @@ export default function AdminPanel({ people, getPerson, actions: rawActions, loa
                           type="button"
                           className="admin-button is-danger"
                           disabled={busy}
-                          onClick={() => confirmThen(`${person.nickname}을 본캐 ${person.ownerNickname}에서 떼어 낼까요?\n신청 기록은 남고, ${person.nickname}은 초기 비밀번호로 따로 로그인하게 돼요.`, () => actions.account('unlink_alt', person.nickname))}
+                          onClick={() => confirmThen(`${person.nickname}을 본캐 ${person.ownerNickname}에서 떼어 낼까요?`, `신청 기록은 남고, ${person.nickname}은 초기 비밀번호로 따로 로그인하게 돼요.`, '연결 끊기', () => actions.account('unlink_alt', person.nickname))}
                         >
                           부캐 연결 끊기
                         </button>
@@ -696,7 +798,7 @@ export default function AdminPanel({ people, getPerson, actions: rawActions, loa
                         type="button"
                         className="admin-button is-danger"
                         disabled={busy}
-                        onClick={() => confirmThen(`${person.nickname}의 비밀번호와 찾기 답을 지울까요?\n${person.nickname}은 초기 비밀번호로 로그인해 새로 정해야 해요.`, () => actions.account('reset_password', person.nickname))}
+                        onClick={() => confirmThen(`${person.nickname}의 비밀번호와 찾기 답을 지울까요?`, `${person.nickname}은 초기 비밀번호로 로그인해 새로 정해야 해요.`, '비밀번호 초기화', () => actions.account('reset_password', person.nickname))}
                       >
                         비밀번호 초기화
                       </button>
@@ -712,7 +814,8 @@ export default function AdminPanel({ people, getPerson, actions: rawActions, loa
             </div>
           )}
 
-          <ActionLog log={log} onReload={reloadLog} onDelete={removeLog} isDeleting={isDeletingLog} />
+          <SuggestionBox {...suggestions} confirm={confirm} />
+          <ActionLog log={log} onReload={reloadLog} onDelete={removeLog} isDeleting={isDeletingLog} confirm={confirm} />
         </div>
       </div>
     </div>

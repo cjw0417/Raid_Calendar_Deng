@@ -934,5 +934,55 @@ check('대신 처리 함수는 누구나 부르되, 관리자 확인 · 목록 �
          has_function_privilege('anon','public.admin_delete_actions(text,text,bigint[])','execute') h
 `))[0], { a: true, b: true, c: true, d: false, e: false, f: false, g: true, h: true })
 
+// ---------- 건의함 (supabase_suggestions.sql): 익명 · 기기 열쇠로 내 건의 · 관리자만 목록 ----------
+await db.exec(read('supabase_suggestions.sql'))
+await db.exec(read('supabase_suggestions.sql'))
+console.log('PASS 건의함 SQL 실행 (2회)')
+const KEY_A = 'a'.repeat(32)
+const KEY_B = 'b'.repeat(40)
+const submit = async (nick, password, body, key) => (await rows(`select public.member_submit_suggestion($1,$2,$3,$4) r`, [nick, password, body, key]))[0].r
+const mySuggestions = async (keys) => (await rows(`select public.member_my_suggestions($1::text[]) r`, [keys]))[0].r
+const adminSuggestions = async (admin, password, markRead = false) => (await rows(`select public.admin_suggestions($1,$2,$3) r`, [admin, password, markRead]))[0].r
+const setSuggestion = async (admin, password, id, status) => (await rows(`select public.admin_set_suggestion($1,$2,$3,$4) r`, [admin, password, id, status]))[0].r
+
+check('건의 보내기: 비밀번호가 틀리면 거절', await submit('일반인', '0000', '파티 표를 더 크게 해 주세요', KEY_A), { error: 'invalid' })
+check('건의 보내기: 너무 짧거나 길거나 열쇠가 이상하면 거절', [
+  await submit('일반인', '2222', '좋아요', KEY_A),
+  await submit('일반인', '2222', '가'.repeat(1001), KEY_A),
+  await submit('일반인', '2222', '파티 표를 더 크게 해 주세요', 'not-a-key'),
+], [{ error: 'too_short' }, { error: 'too_long' }, { error: 'bad_request' }])
+const sent = await submit('일반인', '2222', '  파티 표를 더 크게 해 주세요  ', KEY_A)
+await submit('관리자', '1111', '알림을 더 일찍 보내 주세요', KEY_B)
+check('건의 보내기: 앞뒤 공백을 빼고 새 건의로 저장', [sent.suggestion?.body, sent.suggestion?.status], ['파티 표를 더 크게 해 주세요', 'new'])
+check('익명: 표에 이름 칸이 없고 날짜만 남음 (시각 없음)', (await rows(`
+  select array_agg(column_name::text order by column_name) cols from information_schema.columns where table_schema='public' and table_name='suggestions'
+`))[0].cols, ['body', 'created_on', 'id', 'owner_key', 'status', 'updated_at'])
+check('익명: 보낸 시각도 남지 않음 (updated_at은 관리자가 바꿀 때만)', (await rows(`select updated_at from public.suggestions where id = $1`, [sent.suggestion.id]))[0].updated_at, null)
+check('익명: 보낸 사람 이름이 어디에도 없음', (await rows(`select count(*)::int c from public.suggestions where body like '%일반인%' or owner_key like '%일반인%'`))[0].c, 0)
+check('내 건의: 그 기기의 열쇠로 쓴 것만', (await mySuggestions([KEY_A])).suggestions.map((item) => item.body), ['파티 표를 더 크게 해 주세요'])
+check('내 건의: 열쇠가 너무 많으면 거절', await mySuggestions(Array.from({ length: 51 }, (_, i) => String(i))), { error: 'bad_request' })
+check('건의함: 관리자가 아니거나 비밀번호가 틀리면 못 봄', [await adminSuggestions('일반인', '2222'), await adminSuggestions('관리자', '0000')], [{ error: 'not_admin' }, { error: 'invalid' }])
+const listed = (await adminSuggestions('관리자', '1111', true)).suggestions
+check('건의함: 최근 순, 열쇠는 돌려주지 않음', [listed.map((item) => item.body), listed.every((item) => !('owner_key' in item))], [['알림을 더 일찍 보내 주세요', '파티 표를 더 크게 해 주세요'], true])
+check('건의함: 열 때 돌려준 목록은 새 건의, 그 뒤에는 읽음 (쓴 사람에게도)', [listed.map((item) => item.status), (await mySuggestions([KEY_A])).suggestions[0].status], [['new', 'new'], 'read'])
+const firstId = sent.suggestion.id
+check('상태 바꾸기: 반영함 → 쓴 사람의 내 건의에도', [await setSuggestion('관리자', '1111', firstId, 'done'), (await mySuggestions([KEY_A])).suggestions[0].status], [{ ok: true }, 'done'])
+check('상태 바꾸기: 관리자만, 모르는 상태 · 번호는 거절', [
+  await setSuggestion('일반인', '2222', firstId, 'declined'),
+  await setSuggestion('관리자', '1111', firstId, 'new'),
+  await setSuggestion('관리자', '1111', 999999, 'read'),
+], [{ error: 'not_admin' }, { error: 'bad_request' }, { error: 'not_found' }])
+check('지우기: 지우면 내 건의에서도 사라짐', [await setSuggestion('관리자', '1111', firstId, 'delete'), (await mySuggestions([KEY_A])).suggestions.length], [{ ok: true }, 0])
+await db.exec(`insert into public.suggestions (body, owner_key) select '하루 제한 확인용 글', 'c' || lpad(n::text, 31, '0') from generate_series(1, 49) n`)
+check('하루 50건까지만 받음', await submit('일반인', '2222', '하루 제한을 넘는 글', KEY_A), { error: 'daily_limit' })
+check('건의 함수는 누구나 부르되, 건의 표는 직접 못 봄', (await rows(`
+  select has_function_privilege('anon','public.member_submit_suggestion(text,text,text,text)','execute') a,
+         has_function_privilege('anon','public.member_my_suggestions(text[])','execute') b,
+         has_function_privilege('anon','public.admin_suggestions(text,text,boolean)','execute') c,
+         has_function_privilege('anon','public.admin_set_suggestion(text,text,bigint,text)','execute') d,
+         has_table_privilege('anon','public.suggestions','select') e,
+         has_table_privilege('anon','public.suggestions','insert') f
+`))[0], { a: true, b: true, c: true, d: true, e: false, f: false })
+
 console.log(failures ? `\n실패 ${failures}건` : '\n모두 통과')
 process.exit(failures ? 1 : 0)

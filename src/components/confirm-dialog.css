@@ -1,0 +1,43 @@
+/* 앱 안 확인창 (window.confirm 대신). 관리자 화면 위에도 뜬다. */
+.app-confirm-backdrop {
+  z-index: 1100;
+}
+
+.app-confirm-modal h3 {
+  color: var(--text);
+  line-height: 1.4;
+}
+
+/* 줄바꿈(\n)을 그대로 보여 준다. 휴대폰 본문 글자 15px 이상 */
+.app-confirm-modal p {
+  white-space: pre-line;
+  word-break: keep-all;
+  font-size: 1rem;
+  color: var(--text-muted);
+}
+
+.app-confirm-modal .save-confirm-actions button {
+  min-height: 44px;
+}
+
+/* 버튼이 하나뿐인 창 (예: 직접 복사할 글 보여 주기) */
+.app-confirm-modal .save-confirm-actions.is-single {
+  grid-template-columns: 1fr;
+}
+
+/* 복사가 막힌 기기에서 직접 복사할 글 */
+.app-confirm-copy {
+  width: 100%;
+  min-height: 140px;
+  margin: 0 0 14px;
+  padding: 10px 12px;
+  box-sizing: border-box;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg-input);
+  color: var(--text);
+  font: inherit;
+  font-size: 16px;
+  line-height: 1.5;
+  resize: vertical;
+}

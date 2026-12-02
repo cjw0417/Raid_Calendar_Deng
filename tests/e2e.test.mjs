@@ -3,7 +3,7 @@
 import { chromium } from 'playwright-core'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -168,7 +168,7 @@ const toastText = (page) => page.locator('.toast').allInnerTexts().then((texts) 
   check('#17 00:00 표기 없음', (await page.locator('.time-pick-head.is-row').allInnerTexts()).includes('00:00'), false)
 
   // 3. 평일 공휴일 낮시간
-  await page.locator('button', { hasText: '주말 · 공휴일 낮시간 보기' }).click()
+  await page.locator('.field-label-row button', { hasText: '낮시간 보기' }).click()
   check('#3 공휴일(금) 12:00 칸이 눌림', await page.locator('[aria-label="금요일 12:00"]').count(), 1)
   check('#3 평일(목) 12:00 칸은 없음', await page.locator('[aria-label="목요일 12:00"]').count(), 0)
   await page.locator('[aria-label="금요일 12:00"]').click()
@@ -281,11 +281,11 @@ const toastText = (page) => page.locator('.toast').allInnerTexts().then((texts) 
   const recommend = await page.locator('.recommend-card').evaluateAll((cards) => cards.map((c) => c.querySelector('.recommend-time').innerText + ' / ' + c.querySelector('.recommend-status').innerText))
   check('#16 정원 찬 시간이 1위, 출발 가능 표시', recommend[0], '금요일 21:00 / 출발 가능')
   check('#16 9명 시간이 리더 있는 소수 시간보다 위', recommend[1].startsWith('일요일 22:00'))
-  check('#16 2공대까지 넘으면 20/20 +대기 수로', (await page.locator('.recommend-meta').first().innerText()).startsWith('20/20 +2 · 리딩'))
+  check('#16 2공대까지 넘으면 20/20 · 대기 수로', (await page.locator('.recommend-meta').first().innerText()).startsWith('20/20 · 대기 2 · 리딩 가능'))
   // 추천을 누르면 아래 파티 표의 그 칸으로 간다. (PC는 파티 표가 이번 주 탭 아래에 있다)
   await page.locator('.recommend-card').first().click()
   check('#16 추천을 누르면 파티 표의 그 칸으로', [await page.locator('.pc-tab.active').innerText(), await page.locator('[id="calendar-slot-금-21:00"]').isVisible()], ['이번 주', true])
-  check('표기 통일: 캘린더 칸', await page.locator('[id="calendar-slot-금-21:00"] .slot-count').innerText(), '20/20 +2')
+  check('표기 통일: 캘린더 칸', await page.locator('[id="calendar-slot-금-21:00"] .slot-count').innerText(), '20/20 · 대기 2')
 
   // 15. 내 다음 레이드
   const small = await page.locator('.next-raid-card small').first().innerText()
@@ -331,7 +331,7 @@ const toastText = (page) => page.locator('.toast').allInnerTexts().then((texts) 
   await page.locator('.next-raid-card .day-raid-rally-button').click()
   await page.locator('.save-confirm-modal .primary-button').click()
   await page.locator('.next-raid-status').waitFor()
-  check('#8 호출 뒤 준비 1/3', await page.locator('.next-raid-status').innerText(), '준비 1/3')
+  check('#8 호출 뒤 준비 1/3', await page.locator('.next-raid-status').innerText(), '준비 1/3명')
   check('#8 클리어는 아직 없음', await page.locator('[aria-label="21:00 클리어 O"]').count(), 0)
   const startButton = page.locator('.day-raid-rally-button', { hasText: '이 인원으로 시작' })
   check('#8 이 인원으로 시작 버튼', await startButton.count(), 1)
@@ -347,7 +347,7 @@ const toastText = (page) => page.locator('.toast').allInnerTexts().then((texts) 
 
   // 8. 대기 인원은 준비 집계에서 빠짐: 금 21:00 줄의 숫자
   const fridayRow = page.locator('[id="day-raid-row-금-무스펠 / 보통 / 트라이-21:00"]')
-  check('#1 요일별 현황 인원 표기', await fridayRow.locator('.day-raid-time-count').innerText(), '20/20 +2')
+  check('#1 요일별 현황 인원 표기', await fridayRow.locator('.day-raid-time-count').innerText(), '20/20 · 대기 2')
   await fridayRow.locator('.day-raid-time-toggle').click()
   check('#1 펼치면 1공대 · 2공대 · 대기 구분', await fridayRow.locator('.day-raid-overflow-label').allInnerTexts(), ['1공대 (10/10)', '2공대 (10/10)', '대기 (신청 순)'])
   check('#1 2공대 사람은 1공대 다음에', (await fridayRow.locator('.day-raid-member .member-name-wrap > span:first-child').allInnerTexts()).slice(10, 20).sort(), Array.from({ length: 10 }, (_, i) => `레기온원${i + 11}`).sort())
@@ -380,10 +380,10 @@ const toastText = (page) => page.locator('.toast').allInnerTexts().then((texts) 
   check('#15 2공대 준비 확인 팝업에 2공대', (await second.page.locator('.save-confirm-modal .save-confirm-nickname').innerText()).includes('2공대'))
   await second.page.locator('.save-confirm-modal .primary-button').click()
   await second.page.locator('.next-raid-status').waitFor()
-  check('#15 2공대 준비는 2공대 인원만 (나 혼자라 바로 출발)', await second.page.locator('.next-raid-status').innerText(), '전원 준비 1/1')
+  check('#15 2공대 준비는 2공대 인원만 (나 혼자라 바로 출발)', await second.page.locator('.next-raid-status').innerText(), '전원 준비 1/1명')
   const firstPartyRun = await second.page.evaluate(() => JSON.parse(localStorage.getItem('raid-calendar-raid-runs-v1')).map((run) => [run.party, run.rallyCheckins]))
   check('#15 2공대 기록은 따로 저장', firstPartyRun, [[2, [NICK]]])
-  check('#15 접힌 줄 진행 표시 대신 내 공대 줄', await row.locator('.day-raid-run-label').first().innerText(), '전원 준비 1/1')
+  check('#15 접힌 줄 진행 표시 대신 내 공대 줄', await row.locator('.day-raid-run-label').first().innerText(), '전원 준비 1/1명')
   await row.locator('.day-raid-time-toggle').click()
   await row.screenshot({ path: join(out, 'pc-two-party-row.png') })
   await second.context.close()
@@ -546,9 +546,9 @@ const toastText = (page) => page.locator('.toast').allInnerTexts().then((texts) 
   check('모바일: 지난 시간은 안 골라짐', await page.locator('[aria-label="수요일 19:00"]').getAttribute('aria-pressed'), 'false')
 
   // 평일에는 낮시간 버튼이 없고, 공휴일에는 있다
-  check('모바일: 평일에는 낮시간 버튼 없음', await page.locator('button', { hasText: '낮시간 보기' }).count(), 0)
+  check('모바일: 평일에는 낮시간 버튼 없음', await page.locator('.field-label-row button', { hasText: '낮시간 보기' }).count(), 0)
   await page.locator('.form-panel .mobile-day-tab', { hasText: '금' }).tap()
-  await page.locator('button', { hasText: '낮시간 보기' }).tap()
+  await page.locator('.field-label-row button', { hasText: '낮시간 보기' }).tap()
   check('모바일: 공휴일 낮시간 표시', await page.locator('[aria-label="금요일 12:00"]').count(), 1)
 
   // 저장 뒤 현황으로 이동
@@ -702,7 +702,7 @@ const toastText = (page) => page.locator('.toast').allInnerTexts().then((texts) 
 {
   const { page, context } = await open(LOCAL)
   check('언어 설정', await page.locator('html').getAttribute('lang'), 'ko')
-  check('제목', await page.title(), '그루 레기온 설원 스케줄')
+  check('제목', await page.title(), '그루 성역스케줄')
   check('테마 색', Boolean(await page.locator('meta[name="theme-color"]').getAttribute('content')), true)
   const manifest = await page.evaluate(async () => {
     const link = document.querySelector('link[rel="manifest"]')
@@ -749,12 +749,11 @@ const toastText = (page) => page.locator('.toast').allInnerTexts().then((texts) 
   // 버튼은 남은 횟수 기준: −1은 남은 횟수를 줄이고, +1은 되돌린다.
   await page.locator('.entries-adjust button', { hasText: '−1' }).click()
   // 0회가 되면 아직 시작하지 않은 신청(1단계 목 · 금 19:00, 2단계 목 21:00)이 빠지므로 한 번 확인한다. (지금: 수 20:30)
-  let dropConfirm = ''
-  page.once('dialog', (dialog) => {
-    dropConfirm = dialog.message()
-    dialog.accept()
-  })
   await page.locator('.entries-adjust button', { hasText: '−1' }).click()
+  const dropConfirm = await page.locator('.app-confirm-modal').innerText()
+  await page.screenshot({ path: join(out, 'confirm-dialog.png') })
+  check('횟수: 확인창은 앱 안 확인창 (휴대폰 기본 창 아님)', await page.locator('.app-confirm-ok').innerText(), '줄이기')
+  await page.locator('.app-confirm-ok').click()
   check('횟수: 0이 되기 전에 신청이 빠진다고 확인', dropConfirm.includes('신청 3개가 일정표에서 자동으로 빠져요'))
   check('횟수: −1 두 번이면 0/5', [(await panelText()).includes('0/5'), (await panelText()).includes('직접 차감 2회')], [true, true])
   check('횟수: 0이면 −1 막힘', await page.locator('.entries-adjust button', { hasText: '−1' }).isDisabled(), true)
@@ -828,7 +827,7 @@ const toastText = (page) => page.locator('.toast').allInnerTexts().then((texts) 
   check('직접 배치: 고른 뒤 대기를 누르면 대기로', [(await blockNames(1)).includes('배치원12'), await slot.locator('.party-waiting').innerText().then((t) => t.includes('배치원12'))], [false, true])
   await slot.locator('.slot-arrange-button', { hasText: '완료' }).click()
   check('직접 배치: 완료하면 직접 배치 표시', [await slot.locator('.slot-manual-badge').innerText(), await slot.locator('.party-waiting').innerText()], ['직접 배치', '대기 1명: 배치원12'])
-  check('직접 배치: 대기로 옮긴 사람은 인원 표기에서 +로', await slot.locator('.slot-count').innerText(), '11/20 +1')
+  check('직접 배치: 대기로 옮긴 사람은 인원 표기에서 대기로', await slot.locator('.slot-count').innerText(), '11/20 · 대기 1')
   await slot.screenshot({ path: join(out, 'pc-arranged-slot.png') })
 
   // 새로고침해도 유지되고, 이번 주 화면 · 준비 확인 인원도 같은 배치를 따른다.
@@ -880,7 +879,7 @@ const toastText = (page) => page.locator('.toast').allInnerTexts().then((texts) 
   check('모바일 배치: 완료 버튼 줄은 하단 탭 위에 보임', bar.y + bar.height <= tabbar.y + 1 && bar.y >= 0)
   await page.screenshot({ path: join(out, 'm-arrange-in-card.png') })
   await row.locator('.slot-arrange-button', { hasText: '완료' }).tap()
-  check('모바일 배치: 완료하면 보드를 닫고 배치는 유지', [await row.locator('.day-raid-arrange-board').count(), await row.locator('.day-raid-time-count').innerText()], [0, '11/20 +1'])
+  check('모바일 배치: 완료하면 보드를 닫고 배치는 유지', [await row.locator('.day-raid-arrange-board').count(), await row.locator('.day-raid-time-count').innerText()], [0, '11/20 · 대기 1'])
   await context.close()
 }
 
@@ -919,14 +918,14 @@ const toastText = (page) => page.locator('.toast').allInnerTexts().then((texts) 
   await login(page)
   await pickTarget(page, '에라쿠스 유적', '1단계', '트라이')
   const slot = page.locator('[id="calendar-slot-토-21:00"]')
-  check('초월: 캘린더 칸 인원은 5명 × 2파티 기준', await slot.locator('.slot-count').innerText(), '10/10 +2')
+  check('초월: 캘린더 칸 인원은 5명 × 2파티 기준', await slot.locator('.slot-count').innerText(), '10/10 · 대기 2')
   check('초월: 파티마다 A/B 없이 한 줄 (열 이름 대신 1파티 · 2파티 이름표)', [await slot.locator('.party-column').count(), await slot.locator('.party-label').count()], [2, 0])
   check('초월: 6번째부터 2파티', [
     await slot.locator('.party-block-label').allInnerTexts(),
     (await slot.locator('.party-block').nth(1).locator('.member-name-wrap > span:first-child').allInnerTexts()).sort(),
   ], [['1파티', '2파티'], ['초월원10', '초월원6', '초월원7', '초월원8', '초월원9']])
   check('초월: 11번째부터 대기', await slot.locator('.party-waiting').innerText(), '대기 2명: 초월원11, 초월원12')
-  check('초월: 요일별 현황도 5명 × 2파티', (await page.locator('.day-raid-time-count').allInnerTexts()).includes('10/10 +2'))
+  check('초월: 요일별 현황도 5명 × 2파티', (await page.locator('.day-raid-time-count').allInnerTexts()).includes('10/10 · 대기 2'))
   check('초월: 추천 시간도 5명이면 출발 가능', (await page.locator('.recommend-status').allInnerTexts()).includes('출발 가능'))
   await pcTab(page, '파티')
   await slot.scrollIntoViewIfNeeded()
@@ -967,7 +966,7 @@ for (const device of ['pc', 'mobile']) {
 
   check(`${device} 클리어: 출발하면 0회와 사람별 남은 횟수`, [await label(), await entries()], ['클리어 0회', { [NICK]: '5/5', 원정2: '2/5', 원정3: '5/5', 원정4: '5/5', 원정5: '5/5' }])
   // 시작한 시간대 표시: 5명 중 4명만 출발
-  check(`${device} 출발: 일부만 갔으면 전원 준비가 아니라 출발 4/5`, [await row.locator('.day-raid-rally .day-raid-run-label').innerText(), await page.locator('.next-raid-status').innerText()], ['출발 4/5', '출발 4/5'])
+  check(`${device} 출발: 일부만 갔으면 전원 준비가 아니라 출발 4/5`, [await row.locator('.day-raid-rally .day-raid-run-label').innerText(), await page.locator('.next-raid-status').innerText()], ['출발 4/5명', '출발 4/5명'])
   // 내 다음 레이드 카드에서도 같은 클리어 버튼
   const cardAdd = page.locator('.next-raid-card [aria-label="내 다음 레이드 20:00 클리어 1회 추가"]')
   await press(cardAdd)
@@ -994,11 +993,11 @@ for (const device of ['pc', 'mobile']) {
   check(`${device} 출발 인원: 아무도 안 고르면 못 바꿈`, await page.locator('.save-confirm-modal .primary-button').isDisabled(), true)
   for (const name of [NICK, '원정2', '원정3', '원정4', '원정5']) await press(page.locator('.depart-option', { hasText: name }))
   await press(page.locator('.save-confirm-modal .primary-button'))
-  check(`${device} 출발 인원: 모두 고르면 전원 준비 5/5`, await row.locator('.day-raid-rally .day-raid-run-label').innerText(), '전원 준비 5/5')
+  check(`${device} 출발 인원: 모두 고르면 전원 준비 5/5`, await row.locator('.day-raid-rally .day-raid-run-label').innerText(), '전원 준비 5/5명')
   await press(row.locator('.day-raid-rally-button', { hasText: '출발 인원' }))
   await press(page.locator('.depart-option', { hasText: '원정5' }))
   await press(page.locator('.save-confirm-modal .primary-button'))
-  check(`${device} 출발 인원: 빼면 다시 출발 4/5`, await row.locator('.day-raid-rally .day-raid-run-label').innerText(), '출발 4/5')
+  check(`${device} 출발 인원: 빼면 다시 출발 4/5`, await row.locator('.day-raid-rally .day-raid-run-label').innerText(), '출발 4/5명')
 
   check(`${device} 클리어: 실패 X는 클리어가 없을 때만`, await row.locator('[aria-label="20:00 클리어 X"]').count(), 1)
   await press(add)
@@ -1104,7 +1103,7 @@ for (const device of ['pc', 'mobile']) {
   await press(page.locator('.depart-option', { hasText: '출발5' }))
   await press(page.locator('.save-confirm-modal .primary-button'))
   await row.locator('.day-raid-clear-count').waitFor()
-  check(`${device} 시작: 2파티 사람을 넣어 5명 출발`, await row.locator('.day-raid-rally .day-raid-run-label').first().innerText(), '출발 5/5')
+  check(`${device} 시작: 2파티 사람을 넣어 5명 출발`, await row.locator('.day-raid-rally .day-raid-run-label').first().innerText(), '출발 5/5명')
   await press(row.locator('[aria-label="20:00 1파티 클리어 1회 추가"]'))
   await page.waitForFunction(() => document.querySelector('.day-raid-clear-count .day-raid-run-label')?.innerText === '클리어 1회')
   check(`${device} 시작: 고른 사람만 차감`, await row.locator('.day-raid-clear-entry').evaluateAll((items) => Object.fromEntries(items.map((item) => [item.firstChild.textContent, item.querySelector('.entries-left-badge').innerText]))), { [NICK]: '4/5', 출발2: '4/5', 출발3: '4/5', 출발4: '4/5', 출발5: '5/5', 대기6: '4/5' })
@@ -1144,7 +1143,7 @@ for (const device of ['pc', 'mobile']) {
   const heights = await page.locator('[id="calendar-slot-토-22:00"], [id="calendar-slot-토-21:00"]').evaluateAll((cells) => Object.fromEntries(cells.map((cell) => [cell.id, Math.round(cell.getBoundingClientRect().height)])))
   check('PC 배치: 신청 없는 시간 줄은 얇게', heights['calendar-slot-토-22:00'] <= 40)
   check('PC 배치: 신청 있는 시간 줄은 그대로', heights['calendar-slot-토-21:00'] > 100)
-  check('PC 배치: 낮시간 설정 버튼 크기', await page.locator('.slot-legend .small-toggle').evaluate((el) => el.getBoundingClientRect().width < 130 && el.getBoundingClientRect().height < 40))
+  check('PC 배치: 낮시간 보기 버튼 크기', await page.locator('.slot-legend .small-toggle').evaluate((el) => el.getBoundingClientRect().width < 130 && el.getBoundingClientRect().height < 40))
   await pcTab(page, '이번 주')
   check('PC 배치: 급하지 않으면 위쪽은 한 줄', [await page.locator('.summary-strip').count(), await page.locator('.next-raid-card').count(), await page.locator('.summary-strip').evaluate((el) => el.getBoundingClientRect().height <= 52)], [1, 0, true])
   const widths = await page.locator('.day-raid-card').evaluateAll((cards) => cards.map((card) => [card.querySelector('.day-raid-header').innerText.slice(0, 1), Math.round(card.getBoundingClientRect().width), Math.round(card.getBoundingClientRect().top)]))
@@ -1240,6 +1239,45 @@ for (const device of ['pc', 'mobile']) {
   await refocus(1)
   await page.waitForFunction(() => [...document.querySelectorAll('.toast-message')].some((t) => t.innerText.includes('남은 횟수')), null, { timeout: 4000 }).catch(() => {})
   check('차감 안내: 남이 누르면 내 남은 횟수 안내', (await toastText(page)).includes(`에라쿠스 유적 클리어 2회! ${NICK} 남은 횟수 3/5`))
+  await context.close()
+}
+
+// ---------- 오류 문구: 인터넷이 끊기면 서버 원문 대신 한국어 안내 + 다시 시도 (가짜 Supabase) ----------
+{
+  const toRow = (e) => ({ id: e.id, nickname: e.nickname, raid_name: e.raidName, difficulty: e.difficulty, mode: e.mode, days: e.days, times: e.times, day_time_selection: e.dayTimeSelection, attendance: e.attendance, class_name: e.className, power: e.power, lead_ready: e.leadReady, updated_at: e.updatedAt })
+  const rows = [NICK, '원정2'].map((name, i) => toRow(sched(name, i, { 수: ['20:00'] }, { id: `n${i}`, raidName: '에라쿠스 유적', difficulty: '1단계' })))
+  const runRow = { week_start: '2026-12-23', day: '수', time: '20:00', raid_name: '에라쿠스 유적', difficulty: '1단계', mode: '트라이', rally_called_by: NICK, rally_called_at: THIS_WEEK, rally_checkins: [NICK, '원정2'], gathered_at: THIS_WEEK, cleared: null, cleared_by: null, clear_log: [], clear_finished: [], clear_dropped: [] }
+  const cleared = { ...runRow, cleared: 'O', cleared_by: NICK, clear_log: [{ at: THIS_WEEK, by: NICK, members: [NICK, '원정2'] }] }
+  const requests = []
+  const routes = (context) => context.route(`${FAKE_SUPABASE}/**`, async (route) => {
+    const url = route.request().url()
+    const headers = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' }
+    if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers })
+    let body = url.includes('nickname=eq') ? 'null' : '[]'
+    if (url.includes('/rpc/member_login')) body = '"ok"'
+    else if (url.includes('/rpc/member_raid_clear_count')) {
+      requests.push(route.request().postDataJSON())
+      // 처음 한 번은 인터넷이 끊긴 것처럼 실패시킨다.
+      if (requests.length === 1) return route.abort('internetdisconnected')
+      body = JSON.stringify({ run: cleared, notified: true, dropped: [] })
+    } else if (url.includes('/rest/v1/raid_schedules')) body = JSON.stringify(rows)
+    else if (url.includes('/rest/v1/raid_runs')) body = JSON.stringify([runRow])
+    return route.fulfill({ status: 200, headers, contentType: 'application/json', body })
+  })
+  const { page, context } = await open(REMOTE, { routes, members: [], extraStorage: { 'raid-calendar-login-v1': NICK, 'raid-calendar-saved-password-v1': PW } })
+  const addButton = page.locator('[aria-label="20:00 클리어 1회 추가"]:visible').first()
+  await addButton.waitFor()
+  await addButton.click()
+  const failToast = page.locator('.toast', { hasText: '클리어를 저장하지 못했어요' })
+  await failToast.waitFor({ timeout: 4000 })
+  const failText = await failToast.innerText()
+  check('오류 문구: 인터넷이 끊겼다고 한국어로 안내', failText.includes('인터넷 연결이 끊긴 것 같아요'))
+  check('오류 문구: 서버 영어 원문은 보이지 않음', /fetch|error|TypeError/i.test(failText), false)
+  await page.waitForTimeout(500)
+  await failToast.screenshot({ path: join(out, 'pc-error-retry.png') })
+  await failToast.locator('.toast-action', { hasText: '다시 시도' }).click()
+  for (let tries = 0; tries < 30 && requests.length < 2; tries += 1) await page.waitForTimeout(100)
+  check('오류 문구: 다시 시도는 같은 요청을 한 번 더 (화면에 보인 횟수 그대로)', requests.map((request) => [request.p_action, request.p_expected_count]), [['add', 0], ['add', 0]])
   await context.close()
 }
 
@@ -1348,7 +1386,7 @@ for (const device of ['pc', 'mobile']) {
   // 무스펠: 10인 A/B 두 파티 × 2공대, 21번째는 대기
   await pcTab(page, '파티')
   await pickTarget(page, '무스펠', '어려움', '반숙이상')
-  check('겹침: 무스펠은 10명 × 2공대 정원', await slot.locator('.slot-count').innerText(), '20/20 +1')
+  check('겹침: 무스펠은 10명 × 2공대 정원', await slot.locator('.slot-count').innerText(), '20/20 · 대기 1')
   check('겹침: 무스펠은 공대마다 A/B 5명씩', await slot.locator('.party-column').evaluateAll((cols) => cols.map((c) => c.querySelectorAll('.time-member-pill').length)), [5, 5, 5, 5])
   check('겹침: 무스펠 대기', await slot.locator('.party-waiting').innerText(), '대기 1명: 겹침21')
   await slot.scrollIntoViewIfNeeded()
@@ -1359,7 +1397,7 @@ for (const device of ['pc', 'mobile']) {
   await page.locator('.member-actions .primary-button').click()
   await page.waitForFunction(() => [...document.querySelectorAll('.toast')].some((el) => el.innerText.includes('저장했어요')))
   await pickTarget(page, '에라쿠스 유적', '1단계', '트라이')
-  check('겹침: 에라쿠스는 5명 × 2파티 정원', await slot.locator('.slot-count').innerText(), '10/10 +1')
+  check('겹침: 에라쿠스는 5명 × 2파티 정원', await slot.locator('.slot-count').innerText(), '10/10 · 대기 1')
   check('겹침: 에라쿠스는 파티마다 한 줄 5명', [await slot.locator('.party-column').count(), await names()], [2, Array.from({ length: 10 }, (_, i) => `겹침${i + 1}`).sort()])
   check('겹침: 에라쿠스 대기', await slot.locator('.party-waiting').innerText(), '대기 1명: 겹침11')
   await slot.screenshot({ path: join(out, 'pc-same-time-erakus.png') })
@@ -1377,7 +1415,7 @@ for (const device of ['pc', 'mobile']) {
 
   // 요일별 현황 · 내 다음 레이드
   const dayCount = (key) => page.locator(`[id="day-raid-row-금-${key}-20:00"] .day-raid-time-count`).innerText()
-  check('겹침: 요일별 현황도 레이드별 정원', [await dayCount('무스펠 / 어려움 / 반숙이상'), await dayCount('에라쿠스 유적 / 1단계 / 트라이')], ['20/20 +2', '10/10 +2'])
+  check('겹침: 요일별 현황도 레이드별 정원', [await dayCount('무스펠 / 어려움 / 반숙이상'), await dayCount('에라쿠스 유적 / 1단계 / 트라이')], ['20/20 · 대기 2', '10/10 · 대기 2'])
   await pcTab(page, '이번 주')
   const card = await page.locator('.summary-strip').innerText()
   check('겹침: 내 다음 레이드에 둘 다', [card.includes('무스펠 어려움'), card.includes('에라쿠스 유적 1단계')], [true, true])
@@ -1563,7 +1601,7 @@ for (const device of ['pc', 'mobile']) {
   await page.locator('.party-change-item button', { hasText: '확인' }).click()
   check('내 파티 일정 변경 알림: 확인하면 사라지고 기억', [await page.locator('.party-change-notice').count(), await page.evaluate(() => JSON.parse(localStorage.getItem('raid-calendar-change-seen-v1')).length)], [0, 1])
   const sunRow = page.locator('[id="day-raid-row-일-무스펠 / 보통 / 트라이-21:00"]')
-  check('확정: 시간 줄에 확정 인원', await sunRow.locator('.slot-confirm-count').innerText(), '확정 2/4')
+  check('확정: 시간 줄에 확정 인원', await sunRow.locator('.slot-confirm-count').innerText(), '참여 확정 2/4')
   check('확정: 내 시간 줄에 확정 버튼과 마감 시각', [await sunRow.locator('.slot-confirm-state').innerText(), await sunRow.locator('.slot-confirm-bar button').allInnerTexts()], ['참여 확정 필요 · 금 24:00까지', ['참여 확정', '일정 변경']])
   check('확정: 일정 변경한 사람 줄', (await sunRow.locator('.slot-changed').innerText()).replace(/\s+/g, ' '), '일정 변경 1명 변경D')
   const friRow = page.locator('[id="day-raid-row-금-무스펠 / 보통 / 트라이-21:00"]')
@@ -1574,14 +1612,14 @@ for (const device of ['pc', 'mobile']) {
   await pickTarget(page)
   const sunCell = page.locator('[id="calendar-slot-일-21:00"]')
   check('확정: 파티 표 이름에 ✓ (확정 2명), 나머지는 미확정', [await sunCell.locator('.time-member-pill.is-confirmed').count(), await sunCell.locator('.time-member-pill.is-unconfirmed').count()], [2, 2])
-  check('확정: 파티 표 칸에도 확정 인원 · 일정 변경 줄', [await sunCell.locator('.slot-confirm-count').innerText(), (await sunCell.locator('.slot-changed').innerText()).includes('변경D')], ['확정 2/4', true])
+  check('확정: 파티 표 칸에도 확정 인원 · 일정 변경 줄', [await sunCell.locator('.slot-confirm-count').innerText(), (await sunCell.locator('.slot-changed').innerText()).includes('변경D')], ['참여 확정 2/4', true])
   check('확정: 아직 받기 전인 월요일 칸은 표시 없음', await page.locator('[id="calendar-slot-월-21:00"] .slot-confirm-count').count(), 0)
   await page.locator('.confirm-needed').screenshot({ path: join(out, 'pc-confirm-needed.png') })
   await sunCell.screenshot({ path: join(out, 'pc-confirm-cell.png') })
 
   await page.locator('.confirm-needed-item', { hasText: '일 21:00' }).locator('button', { hasText: '참여 확정' }).click()
   await page.waitForFunction(() => [...document.querySelectorAll('.toast-message')].some((t) => t.innerText.includes('참여를 확정했어요')))
-  check('확정: 누르면 위 목록에서 빠지고 3/4', [(await pendingItems()).length, await sunCell.locator('.slot-confirm-count').innerText()], [1, '확정 3/4'])
+  check('확정: 누르면 위 목록에서 빠지고 3/4', [(await pendingItems()).length, await sunCell.locator('.slot-confirm-count').innerText()], [1, '참여 확정 3/4'])
   check('확정: 이 브라우저에 저장', await page.evaluate((nick) => JSON.parse(localStorage.getItem('raid-calendar-slot-status-v1')).some((s) => s.nickname === nick && s.day === '일' && s.status === 'confirmed'), NICK), true)
 
   await page.locator('.confirm-needed-item', { hasText: '일 22:00' }).locator('button', { hasText: '일정 변경' }).click()
@@ -1625,7 +1663,7 @@ for (const device of ['pc', 'mobile']) {
   await login(page)
   check('PC: 사용법 팝업 없음', await page.locator('.mobile-guide').count(), 0)
   // PC: 앱 이름 옆의 '사용 가이드' 버튼과 도움말(?) 안의 링크로 연다. 그림 옆에 번호 설명이 나란히 보인다.
-  check('PC: 사용 가이드 버튼은 앱 이름(그루 레기온의 설원 스케줄) 바로 옆', await page.evaluate(() => {
+  check('PC: 사용 가이드 버튼은 앱 이름(그루 성역스케줄) 바로 옆', await page.evaluate(() => {
     const button = document.querySelector('.usage-guide-open')
     const title = document.querySelector('.topbar h1').getBoundingClientRect()
     const rect = button.getBoundingClientRect()
@@ -1761,8 +1799,8 @@ for (const device of ['pc', 'mobile']) {
   const payload = { ids: info.bindings.map((binding) => binding.id), data }
   const beforeCount = await page.locator('[id="calendar-slot-금-21:00"] .slot-count').innerText()
   socketRoute.send(info.array ? JSON.stringify([info.joinRef, null, topic, 'postgres_changes', payload]) : JSON.stringify({ topic, event: 'postgres_changes', ref: null, payload }))
-  await page.waitForFunction(() => document.querySelector('[id="calendar-slot-금-21:00"] .slot-count')?.innerText === '20/20 +1', null, { timeout: 3000 }).catch(() => {})
-  check('#2 다른 사람의 삭제가 바로 반영', [beforeCount, await page.locator('[id="calendar-slot-금-21:00"] .slot-count').innerText()], ['20/20 +2', '20/20 +1'])
+  await page.waitForFunction(() => document.querySelector('[id="calendar-slot-금-21:00"] .slot-count')?.innerText === '20/20 · 대기 1', null, { timeout: 3000 }).catch(() => {})
+  check('#2 다른 사람의 삭제가 바로 반영', [beforeCount, await page.locator('[id="calendar-slot-금-21:00"] .slot-count').innerText()], ['20/20 · 대기 2', '20/20 · 대기 1'])
 
   // 10. 돌아왔을 때 다시 불러오기 (30초 제한을 넘긴 뒤 focus)
   state.rows = state.rows.slice(0, 5)
@@ -1796,7 +1834,7 @@ for (const device of ['pc', 'mobile']) {
   const run = { weekStart: '2026-12-23', day: '수', time: '21:00', raidName: '무스펠', difficulty: '보통', mode: '트라이', rallyCalledBy: NICK, rallyCalledAt: THIS_WEEK, rallyCheckins: [NICK, '파트너1'], gatheredAt: null, cleared: null, clearedBy: null }
   const { page, context } = await open(LOCAL, { schedules: [mine, partner], extraStorage: { 'raid-calendar-raid-runs-v1': JSON.stringify([run]) } })
   await login(page)
-  check('미준비자가 신청을 지워 2/2인데 전원 준비가 아닌 상태', await page.locator('.next-raid-status').innerText(), '준비 2/2')
+  check('미준비자가 신청을 지워 2/2인데 전원 준비가 아닌 상태', await page.locator('.next-raid-status').innerText(), '준비 2/2명')
   const startButton = page.locator('.day-raid-rally-button', { hasText: '이 인원으로 시작' })
   check('이 상태에서도 시작 버튼 표시', await startButton.count(), 1)
   await startButton.click()
@@ -1936,11 +1974,11 @@ for (const device of ['pc', 'mobile']) {
   check('가운데: 레이드 묶음 제목 아래 작은 칸에 공략 방식 · 시간 · 인원 · 내 시간', [
     await page.locator(FRI_SLOT).locator('xpath=..').locator('.week-compact-bundle-title').innerText(),
     (await page.locator(FRI_SLOT).innerText()).replace(/\s+/g, ' '),
-  ], ['무스펠 보통', '트라이 21:00 20/20 +3 내 시간'])
-  check('가운데: 파티 표는 인원 수만, 펼친 칸을 표시', [await page.locator('[id="party-cell-금-21:00"]').innerText(), await page.locator('.party-compact-cell.is-selected').count(), await page.locator('[id="party-cell-토-22:00"]').innerText()], ['20/20 +3', 1, '1/10'])
+  ], ['무스펠 보통', '트라이 21:00 20/20 · 대기 3 내 시간'])
+  check('가운데: 파티 표는 인원 수만, 펼친 칸을 표시', [await page.locator('[id="party-cell-금-21:00"]').innerText(), await page.locator('.party-compact-cell.is-selected').count(), await page.locator('[id="party-cell-토-22:00"]').innerText()], ['20/20 · 대기 3', 1, '1/10'])
   check('오른쪽 칸: 지금 할 일(확정 1건)', [await page.locator('.side-column .my-todo h2').innerText(), await page.locator('.my-count').innerText(), await page.locator('.my-todo .confirm-needed-item').count()], ['지금 할 일', '1', 1])
   check('오른쪽 칸: 내 이번 주 일정을 가까운 순서로, 상태와 함께', (await page.locator('.my-week-item').allInnerTexts()).map((text) => text.replace(/\s+/g, ' ')), [
-    '금 21:00 무스펠 보통 트라이 20/20 +3 · 1공대 A파티 미확정 확정 준비 확인 출발 클리어',
+    '금 21:00 무스펠 보통 트라이 20/20 · 대기 3 · 1공대 A파티 미확정 확정 준비 확인 출발 클리어',
     '토 21:00 무스펠 보통 트라이 2/10 · A파티 목 13:00부터 확정',
   ])
   check('상단: 리셋까지 남은 시간', (await page.locator('.topbar-reset').innerText()).replace(/\s+/g, ' '), '리셋 6일 3시간 후')
@@ -2223,8 +2261,12 @@ for (const device of ['pc', 'mobile']) {
   await page.locator('.toast', { hasText: '새회원님을' }).locator('.toast-action').click()
   await waitToast(page, '새회원님을 토요일 21:00 무스펠 보통 반숙이상에 다시 넣었어요')
   check('빼기 되돌리기: 다시 들어옴', await selectionOf(page, '새회원', '반숙이상'), { 토: ['21:00'] })
-  page.once('dialog', (dialog) => dialog.accept())
+  // 확인창에서 Esc를 누르면 확인창만 닫히고 관리자 화면은 그대로다.
   await panel.locator('.admin-remove-all').click()
+  await page.keyboard.press('Escape')
+  check('확인창: Esc는 확인창만 닫음 (관리자 화면은 그대로, 빼지 않음)', [await page.locator('.app-confirm-modal').count(), await page.locator('.admin-panel').count(), (await stored(page)).some((entry) => entry.nickname === '새회원')], [0, 1, true])
+  await panel.locator('.admin-remove-all').click()
+  await page.locator('.app-confirm-ok', { hasText: '모두 빼기' }).click()
   await waitToast(page, '새회원의 신청을 모두 삭제했어요')
   check('모두 빼기: 새회원 신청 없음', (await stored(page)).filter((entry) => entry.nickname === '새회원').length, 0)
 
@@ -2235,8 +2277,8 @@ for (const device of ['pc', 'mobile']) {
   })
   await panel.locator('.admin-search input').fill('대상')
   await panel.locator('.admin-person', { hasText: '대상원' }).click()
-  page.once('dialog', (dialog) => dialog.accept())
   await panel.locator('button', { hasText: '비밀번호 초기화' }).click()
+  await page.locator('.app-confirm-ok', { hasText: '비밀번호 초기화' }).click()
   await waitToast(page, '대상원의 비밀번호를 초기화했어요')
   check('비밀번호 초기화: 대상원 비밀번호만 지움', Object.keys(await page.evaluate(() => JSON.parse(localStorage.getItem('raid-calendar-credentials-v1')))), [NICK])
   await panel.locator('.admin-close').click()
@@ -2256,6 +2298,12 @@ for (const device of ['pc', 'mobile']) {
   }), [390, true, 15])
   check('모바일 관리자 화면: 보조 글자 12px 이상', await phone.page.evaluate(() => [...document.querySelectorAll('.admin-panel small, .admin-panel .admin-slot-state, .admin-panel .admin-field, .admin-panel .mode-badge')].every((el) => parseFloat(getComputedStyle(el).fontSize) >= 12)), true)
   await phone.page.screenshot({ path: join(out, 'm-admin.png') })
+  // 확인창이 떠 있을 때 뒤로 가기는 확인창만 닫는다.
+  await phone.page.locator('.admin-remove-all').tap()
+  await phone.page.locator('.app-confirm-modal').waitFor()
+  await phone.page.goBack()
+  await phone.page.locator('.app-confirm-modal').waitFor({ state: 'detached' })
+  check('모바일 확인창: 뒤로 가기는 확인창만 닫음 (관리자 화면은 그대로)', [await phone.page.locator('.app-confirm-modal').count(), await phone.page.locator('.admin-panel').count()], [0, 1])
   await phone.page.goBack()
   await phone.page.waitForFunction(() => !document.querySelector('.admin-panel'))
   check('모바일 관리자 화면: 뒤로 가기로 닫힘 (앱은 그대로)', [await phone.page.locator('.admin-panel').count(), await phone.page.locator('.app-shell').count()], [0, 1])
@@ -2385,11 +2433,11 @@ for (const device of ['pc', 'mobile']) {
     `12/23(수) 20:05 ${NICK} → 대상원 · 무스펠 보통 반숙이상 신청 저장 (토 21:00) 안 됨 · 같은 레이드를 같은 시간에 신청한 다른 캐릭터가 있어요. 지우기`,
   ])
   // 관리 기록 지우기: 한 건 · 모두 (지우기 전에 묻는다)
-  page.once('dialog', (dialog) => dialog.accept())
   await page.locator('.admin-log li').first().locator('.admin-log-delete').click()
+  await page.locator('.app-confirm-ok', { hasText: '지우기' }).click()
   for (let tries = 0; tries < 30 && !calls.some((call) => call.name === 'admin_delete_actions'); tries += 1) await page.waitForTimeout(100)
-  page.once('dialog', (dialog) => dialog.accept())
   await page.locator('.admin-log-clear').click()
+  await page.locator('.app-confirm-ok', { hasText: '지우기' }).click()
   for (let tries = 0; tries < 30 && calls.filter((call) => call.name === 'admin_delete_actions').length < 2; tries += 1) await page.waitForTimeout(100)
   check('관리 기록 지우기: 한 건은 그 번호로, 모두 지우기는 번호 없이 (관리자 비밀번호로)', calls.filter((call) => call.name === 'admin_delete_actions').map((call) => [call.params.p_ids, call.params.p_admin_password === PW]), [[[3], true], [null, true]])
   await page.locator('section', { has: page.locator('#admin-log-title') }).screenshot({ path: join(out, 'pc-admin-log.png') })
@@ -2416,6 +2464,195 @@ for (const device of ['pc', 'mobile']) {
   await context.close()
 }
 
+
+// ---------- 쉽게 쓰기: 모두 참여 확정 · 접힌 줄 이름 · 모집 글 공유 · 공유 링크 · 캘린더에 넣기 · 할 일이 없을 때 · 파티 탭 고르기 한 줄 ----------
+{
+  // 지금(수 20:30) 목 21:00 · 금 21:00은 참여 확정을 받는 중이다. 금 21:00은 4/10, 토 22:00은 리더 없이 1/10.
+  const mine = sched(NICK, 0, { 목: ['21:00'], 금: ['21:00'] }, { id: 'easy-mine' })
+  const others = ['함께1', '함께2', '함께3'].map((name, i) => sched(name, i + 1, { 금: ['21:00'] }, { id: `easy-${i}` }))
+  const lonely = sched('혼자원', 1, { 토: ['22:00'] }, { id: 'easy-lonely' })
+  const schedules = [mine, ...others, lonely]
+  const rowOf = (page, day, time) => page.locator(`[id="day-raid-row-${day}-무스펠 / 보통 / 트라이-${time}"]`)
+  const toastHas = (page, text) => page.waitForFunction((t) => [...document.querySelectorAll('.toast-message')].some((el) => el.innerText.includes(t)), text)
+
+  // PC: 모두 참여 확정
+  const { page, context } = await open(LOCAL, { schedules })
+  await login(page)
+  const allButton = page.locator('.confirm-all-button')
+  check('모두 참여 확정: 2건이면 한 번에 누르는 버튼', await allButton.innerText(), '2건 모두 참여 확정')
+  check('모두 참여 확정: 하나씩 누르는 버튼도 그대로', await page.locator('.confirm-needed-item .primary-button', { hasText: '참여 확정' }).count(), 2)
+  await allButton.click()
+  await toastHas(page, '2건 모두 참여를 확정했어요')
+  check('모두 참여 확정: 두 건 모두 할 일에서 사라짐', [await page.locator('.confirm-needed').count(), await allButton.count()], [0, 0])
+
+  // 접힌 줄: 직업 아이콘 옆에 이름 (리딩 가능이 앞)
+  const fri = rowOf(page, '금', '21:00')
+  const names = await fri.locator('.day-raid-stack-names').innerText()
+  check('접힌 줄: 이름 두 명 + 외 N명', [names.startsWith(`${NICK}, `), names.endsWith(' 외 2명')], [true, true])
+
+  // 모집 글 공유: 사람이 모자란 시간을 펼치면 보이고, PC는 글을 복사한다.
+  await page.evaluate(() => {
+    window.__copied = ''
+    Object.defineProperty(navigator.clipboard, 'writeText', { configurable: true, value: async (text) => { window.__copied = text } })
+  })
+  await fri.locator('.day-raid-time-toggle').click()
+  check('모집 글: 모자란 인원 안내', await fri.locator('.slot-share-why').innerText(), '6명 더 있으면 출발할 수 있어요')
+  await page.screenshot({ path: join(out, 'pc-easy-share.png') })
+  await fri.locator('.slot-share-button').click()
+  await toastHas(page, '모집 글을 복사했어요')
+  const copied = (await page.evaluate(() => window.__copied)).split('\n')
+  check('모집 글: 날짜 · 시간 · 레이드, 인원 · 리딩, 모자란 수', copied.slice(0, 3), ['[그루 성역스케줄] 금요일(12/25) 21:00 무스펠 보통 트라이', '지금 4/10 · 리딩 가능 1명', '6명 더 모여요.'])
+  check('모집 글: 그 시간으로 바로 가는 링크', decodeURIComponent(copied[3] ?? ''), '같이 가실 분은 여기서 + 참여: http://localhost:5199/?slot=2026-12-23|금|21:00|무스펠|보통|트라이')
+
+  await context.close()
+
+  // 캘린더에 넣기 (오른쪽 칸의 내 이번 주 일정): 이번 주 남은 내 레이드 2개, 30분 전 알림
+  const calendar = await open(LOCAL, { schedules, sidePanel: { open: true, view: 'compact' } })
+  await login(calendar.page)
+  const [download] = await Promise.all([calendar.page.waitForEvent('download'), calendar.page.locator('.my-week-calendar').click()])
+  const ics = readFileSync(await download.path(), 'utf8')
+  check('캘린더: 파일 이름', download.suggestedFilename(), '그루-레이드-2026-12-23.ics')
+  check('캘린더: 레이드 2개 · 각각 30분 전 알림', [(ics.match(/BEGIN:VEVENT/g) ?? []).length, (ics.match(/TRIGGER:-PT30M/g) ?? []).length], [2, 2])
+  check('캘린더: 금 21:00은 한국 시각 그대로 (UTC 12:00)', [ics.includes('DTSTART:20261225T120000Z'), ics.includes('SUMMARY:[레이드] 무스펠 보통 트라이')], [true, true])
+  await toastHas(calendar.page, '캘린더 파일로 받았어요')
+  await calendar.context.close()
+
+  // PC: 모집 글 링크로 들어오면 로그인 뒤 오른쪽 칸에 그 시간대를 열고, 주소에서 링크를 지운다.
+  const link = (week, day, time) => `${LOCAL}?slot=${encodeURIComponent([week, day, time, '무스펠', '보통', '트라이'].join('|'))}`
+  const linked = await open(link('2026-12-23', '토', '22:00'), { schedules })
+  await login(linked.page)
+  await linked.page.locator('.side-slot-head strong', { hasText: '토요일 12/26 · 22:00' }).waitFor({ timeout: 4000 })
+  check('링크: PC는 오른쪽 칸에 그 시간대', await linked.page.locator('.side-slot-head strong').innerText(), '토요일 12/26 · 22:00')
+  check('링크: 주소에서 지움', linked.page.url().includes('slot='), false)
+  check('링크: 리더 없는 시간의 모집 글 안내', await linked.page.locator('.side-slot .slot-share-why').innerText(), '9명 더 있으면 출발할 수 있어요 · 리더 없음')
+  await linked.context.close()
+
+  const oldLink = await open(link('2026-12-16', '토', '22:00'), { schedules })
+  await login(oldLink.page)
+  await toastHas(oldLink.page, '지난주 모집 글이에요')
+  check('링크: 지난주 글이면 안내만', oldLink.page.url().includes('slot='), false)
+  await oldLink.context.close()
+
+  // 휴대폰: 링크로 들어오면 이번 주 탭에서 그 줄을 펼친다. 공유는 휴대폰 공유 창으로.
+  const phoneOptions = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true }
+  const phone = await open(link('2026-12-23', '토', '22:00'), { schedules, ...phoneOptions })
+  await login(phone.page)
+  const sat = rowOf(phone.page, '토', '22:00')
+  await sat.locator('.slot-share-button').waitFor({ timeout: 4000 })
+  check('링크: 휴대폰은 이번 주 탭에서 그 줄이 펼쳐짐', [await phone.page.locator('.app-shell').getAttribute('data-mobile-section'), await sat.getAttribute('class').then((c) => c.includes('expanded'))], ['day', true])
+  await phone.page.evaluate(() => {
+    window.__shared = ''
+    navigator.share = async (data) => { window.__shared = data.text }
+  })
+  await sat.locator('.slot-share-button').scrollIntoViewIfNeeded()
+  await phone.page.screenshot({ path: join(out, 'm-easy-share.png') })
+  await sat.locator('.slot-share-button').tap()
+  await phone.page.waitForFunction(() => window.__shared.length > 0)
+  check('모집 글: 휴대폰은 공유 창으로 (리더 없음이면 리딩 가능 환영)', (await phone.page.evaluate(() => window.__shared)).includes('9명 더 모여요. 리딩 가능하신 분 환영해요.'))
+
+  // 파티 탭: 레이드 · 공략 방식 고르기가 한 줄
+  await phone.page.locator('.mobile-tab', { hasText: '파티' }).tap()
+  const [raidBox, modeBox] = await Promise.all(['레이드', '공략 방식'].map((label) => phone.page.locator(`.mobile-raid-select [aria-label="${label}"]`).boundingBox()))
+  check('파티 탭: 레이드 · 공략 방식 고르기가 한 줄, 높이 44px 이상', [Math.round(raidBox.y) === Math.round(modeBox.y), raidBox.height >= 44, modeBox.height >= 44], [true, true, true])
+  check('파티 탭: 방식 고르기는 이름만', await phone.page.locator('.mobile-raid-select [aria-label="공략 방식"] option').allInnerTexts(), ['트라이', '반숙이상'])
+  await phone.page.screenshot({ path: join(out, 'm-party-selects.png') })
+  await phone.context.close()
+
+  // 휴대폰 홈: 할 일이 없으면 사람이 모자란 시간과 + 참여
+  const quiet = sched(NICK, 0, { 일: ['21:00'] }, { id: 'easy-quiet' })
+  const home = await open(LOCAL, { schedules: [quiet, ...others, lonely], ...phoneOptions })
+  await login(home.page)
+  const suggest = home.page.locator('.todo-suggest-item')
+  await suggest.first().waitFor({ timeout: 4000 })
+  check('할 일 없음: 사람이 모자란 시간 2곳까지', await suggest.count(), 2)
+  check('할 일 없음: 시간 · 인원 · 리더 · 모자란 수', (await suggest.first().innerText()).replace(/\s+/g, ' ').includes('금 21:00 무스펠 보통 트라이 3/10 · 리더 없음 · 모집 중 · 7명 더'))
+  await home.page.screenshot({ path: join(out, 'm-easy-home-suggest.png') })
+  await suggest.first().locator('.join-slot-button').tap()
+  await home.page.waitForFunction(() => JSON.parse(localStorage.getItem('raid-calendar-raid-schedules-v1')).some((entry) => entry.nickname === '테스트본캐' && (entry.dayTimeSelection?.금 ?? []).includes('21:00')))
+  check('할 일 없음: + 참여로 그 자리에서 신청 (탭은 그대로 홈)', await home.page.locator('.app-shell').getAttribute('data-mobile-section'), 'home')
+  await home.context.close()
+
+  // PC 오른쪽 칸에는 신청 버튼을 두지 않으므로 할 일이 없어도 + 참여는 나오지 않는다.
+  const pcQuiet = await open(LOCAL, { schedules: [quiet, ...others, lonely] })
+  await login(pcQuiet.page)
+  check('할 일 없음: PC는 한 줄 안내만', [await pcQuiet.page.locator('.todo-suggest').count(), (await pcQuiet.page.locator('.my-todo .my-empty').innerText()).includes('지금 할 일이 없어요')], [0, true])
+  await pcQuiet.context.close()
+}
+
+// ---------- 건의함: 익명으로 보내고, 관리자는 건의함에서 보고, 쓴 사람은 내 건의에서 상태를 봄 ----------
+{
+  const ADMINS = { 'raid-calendar-admins-v1': JSON.stringify([NICK]) }
+  const BODY = '파티 표 글자가 작아서 잘 안 보여요. 조금 키워 주세요.'
+  const { page, context } = await open(LOCAL, { viewport: { width: 1280, height: 900 }, extraStorage: ADMINS })
+  await login(page)
+  await page.locator('.admin-open-button').waitFor()
+  check('건의함: 상단은 1280px에서도 한 줄 (건의하기 · 관리자 함께)', await page.evaluate(() => Math.round(document.querySelector('.topbar').getBoundingClientRect().height) < 90))
+  await page.locator('.topbar .suggestion-open-button').click()
+  const dialog = page.locator('.suggestion-modal')
+  check('건의하기: 이름 없이 전해진다고 안내, 처음엔 보낸 건의 없음', [(await dialog.locator('.suggestion-desc').innerText()).includes('이름 없이'), await dialog.locator('.suggestion-empty').innerText()], [true, '아직 보낸 건의가 없어요.'])
+  await dialog.locator('.suggestion-input').fill('좋아요')
+  check('건의하기: 5글자보다 짧으면 보내기 막힘', await dialog.locator('.suggestion-send').isDisabled(), true)
+  await dialog.locator('.suggestion-input').fill(BODY)
+  await dialog.locator('.suggestion-send').click()
+  await dialog.locator('.suggestion-notice').waitFor()
+  check('건의하기: 보내면 내 건의에 받음으로', [await dialog.locator('.suggestion-item .suggestion-status').innerText(), await dialog.locator('.suggestion-item .suggestion-body').innerText(), await dialog.locator('.suggestion-input').inputValue()], ['받음', BODY, ''])
+  await page.screenshot({ path: join(out, 'pc-suggestion.png') })
+  check('익명: 저장된 건의에 이름이 없음', await page.evaluate((nick) => !localStorage.getItem('raid-calendar-suggestions-v1').includes(nick), NICK), true)
+  await page.keyboard.press('Escape')
+  check('건의하기: Esc로 닫힘', await dialog.count(), 0)
+
+  // 관리자: 다시 들어오면 '관리자' 버튼에 새 건의 수, 건의함을 열면 읽음으로
+  await page.reload()
+  if (await page.locator('#loginNickname').count()) await login(page)
+  await page.locator('.admin-open-button .admin-new-count').waitFor({ timeout: 4000 })
+  check('관리자 버튼: 새 건의 수', [await page.locator('.admin-open-button .admin-new-count').innerText(), await page.locator('.admin-open-button').getAttribute('title')], ['1', '새 건의 1건'])
+  await page.locator('.admin-open-button').click()
+  const box = page.locator('.admin-suggestions')
+  check('건의함: 처음엔 접혀 있고 새 건의 수만', [await box.locator('.admin-suggestion').count(), await box.locator('.admin-suggestion-new').innerText()], [0, '새 건의 1건'])
+  await box.locator('button', { hasText: '건의 보기' }).click()
+  await box.locator('.admin-suggestion').first().waitFor()
+  check('건의함: 글과 새 건의 표시 (이름 없음)', [await box.locator('.admin-suggestion-status').innerText(), await box.locator('.admin-suggestion-body').innerText(), (await box.innerText()).includes(NICK)], ['새 건의', BODY, false])
+  check('건의함: 열면 새 건의 수가 사라짐', await box.locator('.admin-suggestion-new').count(), 0)
+  await box.locator('.admin-suggestion button', { hasText: '반영함' }).click()
+  await box.locator('.admin-suggestion-status', { hasText: '반영함' }).waitFor()
+  await box.scrollIntoViewIfNeeded()
+  await page.screenshot({ path: join(out, 'pc-admin-suggestion.png') })
+  await page.locator('.admin-close').click()
+  check('관리자 화면을 닫아도 새 건의 수는 다시 안 붙음 (읽었으니)', await page.locator('.admin-open-button .admin-new-count').count(), 0)
+
+  // 쓴 사람: 내 건의에서 반영함으로 보임
+  await page.locator('.topbar .suggestion-open-button').click()
+  await dialog.locator('.suggestion-item .suggestion-status', { hasText: '반영함' }).waitFor({ timeout: 4000 })
+  check('내 건의: 관리자가 반영함으로 바꾸면 그대로 보임', await dialog.locator('.suggestion-item .suggestion-status').innerText(), '반영함')
+  await dialog.locator('.suggestion-close').click()
+
+  // 관리자: 지우기는 먼저 묻는다
+  await page.locator('.admin-open-button').click()
+  await box.locator('button', { hasText: '건의 보기' }).click()
+  await box.locator('.admin-suggestion-delete').click()
+  check('건의 지우기: 먼저 물음', await page.locator('.app-confirm-modal h3').innerText(), '이 건의를 지울까요?')
+  await page.locator('.app-confirm-ok', { hasText: '지우기' }).click()
+  await box.locator('.admin-empty', { hasText: '아직 온 건의가 없어요.' }).waitFor()
+  check('건의 지우기: 목록에서 사라짐', await box.locator('.admin-suggestion').count(), 0)
+  await context.close()
+
+  // 휴대폰: 메뉴(☰)에서 열고, 뒤로 가기로 닫음 (앱은 그대로)
+  const phone = await open(LOCAL, { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
+  await login(phone.page)
+  await phone.page.locator('.mobile-menu-button').tap()
+  await phone.page.locator('.mobile-nav-drawer .suggestion-open-button').tap()
+  await phone.page.locator('.suggestion-modal').waitFor()
+  check('휴대폰 건의하기: 글 상자 16px (아이폰 확대 막기) · 보내기 높이 44px 이상', await phone.page.evaluate(() => [
+    parseFloat(getComputedStyle(document.querySelector('.suggestion-input')).fontSize),
+    document.querySelector('.suggestion-send').getBoundingClientRect().height >= 44,
+  ]), [16, true])
+  await phone.page.locator('.suggestion-input').fill('모바일에서도 건의를 보내 봐요.')
+  await phone.page.screenshot({ path: join(out, 'm-suggestion.png') })
+  await phone.page.goBack()
+  await phone.page.locator('.suggestion-modal').waitFor({ state: 'detached' })
+  check('휴대폰 건의하기: 뒤로 가기로 닫힘 (앱은 그대로)', [await phone.page.locator('.suggestion-modal').count(), await phone.page.locator('.app-shell').count()], [0, 1])
+  await phone.context.close()
+}
 
 await browser.close()
 console.log(failures ? `\n실패 ${failures}건` : '\n모두 통과')
